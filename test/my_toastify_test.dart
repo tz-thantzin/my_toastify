@@ -1,14 +1,11 @@
+import 'dart:ui';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:my_toastify/my_toastify.dart';
 
-void main() {
-  testWidgets('controller shows and dismisses a toast through its host', (
-    tester,
-  ) async {
-    final controller = ToastifyController();
-
-    await tester.pumpWidget(
+Future<void> pumpHost(WidgetTester tester, ToastifyController controller) =>
+    tester.pumpWidget(
       MaterialApp(
         home: ToastifyHost(
           controller: controller,
@@ -17,13 +14,38 @@ void main() {
       ),
     );
 
+/// Pumps an empty page and returns a context that can show toasts.
+Future<BuildContext> pumpPage(WidgetTester tester) async {
+  await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+  return tester.element(find.byType(Scaffold));
+}
+
+/// Builds pending toasts and lets their entrance animation finish.
+Future<void> pumpEntrance(WidgetTester tester) async {
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 450));
+}
+
+int overlayChildCount(WidgetTester tester) {
+  var count = 0;
+  tester.renderObject(find.byType(Overlay)).visitChildren((_) => count++);
+  return count;
+}
+
+void main() {
+  testWidgets('controller shows and dismisses a toast through its host', (
+    tester,
+  ) async {
+    final controller = ToastifyController();
+
+    await pumpHost(tester, controller);
+
     final id = controller.show(
       title: 'Saved',
       message: 'Changes saved through the host controller.',
       isAutoDismissible: false,
     );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 450));
+    await pumpEntrance(tester);
 
     expect(find.text('Changes saved through the host controller.'),
         findsOneWidget);
@@ -38,14 +60,7 @@ void main() {
   ) async {
     final controller = ToastifyController();
 
-    await tester.pumpWidget(
-      MaterialApp(
-        home: ToastifyHost(
-          controller: controller,
-          child: const Scaffold(body: Text('App content')),
-        ),
-      ),
-    );
+    await pumpHost(tester, controller);
     await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
 
     expect(
@@ -59,14 +74,7 @@ void main() {
   ) async {
     final controller = ToastifyController(maxVisibleToasts: 1);
 
-    await tester.pumpWidget(
-      MaterialApp(
-        home: ToastifyHost(
-          controller: controller,
-          child: const Scaffold(body: Text('App content')),
-        ),
-      ),
-    );
+    await pumpHost(tester, controller);
 
     final firstId = controller.show(
       message: 'First notification is visible.',
@@ -76,15 +84,13 @@ void main() {
       message: 'Second notification waits in the queue.',
       isAutoDismissible: false,
     );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 450));
+    await pumpEntrance(tester);
 
     expect(find.text('First notification is visible.'), findsOneWidget);
     expect(find.text('Second notification waits in the queue.'), findsNothing);
 
     expect(controller.dismissById(firstId), isTrue);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 450));
+    await pumpEntrance(tester);
 
     expect(
         find.text('Second notification waits in the queue.'), findsOneWidget);
@@ -98,14 +104,7 @@ void main() {
       queuePolicy: ToastQueuePolicy.dropNewest,
     );
 
-    await tester.pumpWidget(
-      MaterialApp(
-        home: ToastifyHost(
-          controller: controller,
-          child: const Scaffold(body: Text('App content')),
-        ),
-      ),
-    );
+    await pumpHost(tester, controller);
 
     controller.show(
       message: 'First notification is visible.',
@@ -115,8 +114,7 @@ void main() {
       message: 'Dropped notification never appears.',
       isAutoDismissible: false,
     );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 450));
+    await pumpEntrance(tester);
 
     expect(find.text('First notification is visible.'), findsOneWidget);
     expect(find.text('Dropped notification never appears.'), findsNothing);
@@ -132,14 +130,7 @@ void main() {
       queuePolicy: ToastQueuePolicy.replaceOldest,
     );
 
-    await tester.pumpWidget(
-      MaterialApp(
-        home: ToastifyHost(
-          controller: controller,
-          child: const Scaffold(body: Text('App content')),
-        ),
-      ),
-    );
+    await pumpHost(tester, controller);
 
     controller.show(
       message: 'Old notification is replaced.',
@@ -149,8 +140,7 @@ void main() {
       message: 'Newest notification takes its place.',
       isAutoDismissible: false,
     );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 450));
+    await pumpEntrance(tester);
 
     expect(find.text('Old notification is replaced.'), findsNothing);
     expect(find.text('Newest notification takes its place.'), findsOneWidget);
@@ -184,8 +174,7 @@ void main() {
     );
 
     await tester.tap(find.text('Show minimal'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 450));
+    await pumpEntrance(tester);
 
     final card = tester
         .widgetList<Container>(
@@ -210,14 +199,7 @@ void main() {
   ) async {
     final controller = ToastifyController(maxVisibleToasts: 1);
 
-    await tester.pumpWidget(
-      MaterialApp(
-        home: ToastifyHost(
-          controller: controller,
-          child: const Scaffold(body: Text('App content')),
-        ),
-      ),
-    );
+    await pumpHost(tester, controller);
 
     controller.show(
       title: 'Syncing',
@@ -225,8 +207,7 @@ void main() {
       deduplicationKey: 'background-sync',
       isAutoDismissible: false,
     );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 450));
+    await pumpEntrance(tester);
 
     controller.show(
       title: 'Syncing',
@@ -234,8 +215,7 @@ void main() {
       deduplicationKey: 'background-sync',
       isAutoDismissible: false,
     );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 450));
+    await pumpEntrance(tester);
 
     expect(find.text('One background task is running.'), findsNothing);
     expect(find.text('Three background tasks are running.'), findsOneWidget);
@@ -266,8 +246,7 @@ void main() {
     );
 
     await tester.tap(find.text('Show accessible toast'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 450));
+    await pumpEntrance(tester);
 
     expect(
       find.bySemanticsLabel(
@@ -310,8 +289,7 @@ void main() {
     );
 
     await tester.tap(find.text('Show'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 450));
+    await pumpEntrance(tester);
 
     expect(find.text('Web Layout'), findsOneWidget);
     expect(find.text('Half-width toast aligned to the right.'), findsOneWidget);
@@ -321,26 +299,156 @@ void main() {
   });
 
   testWidgets('rejects invalid widthFactor', (tester) async {
-    late BuildContext capturedContext;
-
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Builder(
-          builder: (context) {
-            capturedContext = context;
-            return const SizedBox.shrink();
-          },
-        ),
-      ),
-    );
+    final context = await pumpPage(tester);
 
     expect(
       () => Toastify.show(
-        capturedContext,
+        context,
         message: 'Invalid width factor',
         widthFactor: 2,
       ),
       throwsA(isA<ToastifyException>()),
     );
+  });
+
+  testWidgets('persistent toast stays visible after being hovered', (
+    tester,
+  ) async {
+    final context = await pumpPage(tester);
+    Toastify.show(
+      context,
+      message: 'Upload is still running.',
+      isAutoDismissible: false,
+    );
+    await pumpEntrance(tester);
+
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    addTearDown(mouse.removePointer);
+    await mouse.addPointer(location: Offset.zero);
+    await mouse.moveTo(tester.getCenter(find.text('Upload is still running.')));
+    await tester.pump();
+    await mouse.moveTo(Offset.zero);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pump();
+
+    expect(find.text('Upload is still running.'), findsOneWidget);
+    Toastify.dismissAll();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('dismissAll leaves nothing behind in the overlay', (
+    tester,
+  ) async {
+    final context = await pumpPage(tester);
+    final initialCount = overlayChildCount(tester);
+
+    Toastify.show(context, message: 'First notification.');
+    Toastify.show(context, message: 'Second notification.');
+    await pumpEntrance(tester);
+    expect(overlayChildCount(tester), initialCount + 2);
+
+    Toastify.dismissAll();
+    await tester.pumpAndSettle();
+    expect(overlayChildCount(tester), initialCount);
+  });
+
+  testWidgets('deduplicating within a frame keeps a single overlay entry', (
+    tester,
+  ) async {
+    final context = await pumpPage(tester);
+    final initialCount = overlayChildCount(tester);
+
+    for (var count = 1; count <= 3; count++) {
+      Toastify.show(
+        context,
+        message: '$count sync tasks are running.',
+        deduplicationKey: 'background-sync',
+      );
+    }
+    await pumpEntrance(tester);
+
+    expect(find.text('3 sync tasks are running.'), findsOneWidget);
+    expect(overlayChildCount(tester), initialCount + 1);
+    Toastify.dismissAll();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('Toastify.dismissAll frees the slots of a controller', (
+    tester,
+  ) async {
+    final controller = ToastifyController(maxVisibleToasts: 1);
+    await pumpHost(tester, controller);
+
+    controller.show(
+      message: 'First notification is visible.',
+      isAutoDismissible: false,
+    );
+    await pumpEntrance(tester);
+    Toastify.dismissAll();
+    controller.show(
+      message: 'Second notification takes the slot.',
+      isAutoDismissible: false,
+    );
+    await pumpEntrance(tester);
+
+    expect(find.text('Second notification takes the slot.'), findsOneWidget);
+    controller.dismissAll();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('replaceOldest policy accepts the key of a replaced toast', (
+    tester,
+  ) async {
+    final controller = ToastifyController(
+      maxVisibleToasts: 1,
+      queuePolicy: ToastQueuePolicy.replaceOldest,
+    );
+    await pumpHost(tester, controller);
+
+    controller.show(
+      message: 'Sync has started.',
+      deduplicationKey: 'background-sync',
+      isAutoDismissible: false,
+    );
+    controller.show(message: 'Profile updated.', isAutoDismissible: false);
+    controller.show(
+      message: 'Sync has finished.',
+      deduplicationKey: 'background-sync',
+      isAutoDismissible: false,
+    );
+    await pumpEntrance(tester);
+
+    expect(find.text('Sync has finished.'), findsOneWidget);
+    expect(find.text('Profile updated.'), findsNothing);
+    controller.dismissAll();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('swiped toast is removed without its exit animation', (
+    tester,
+  ) async {
+    final context = await pumpPage(tester);
+    var dismissCount = 0;
+    Toastify.show(
+      context,
+      message: 'Swipe this notification away.',
+      animationDuration: const Duration(seconds: 1),
+      isAutoDismissible: false,
+      onDismiss: () => dismissCount++,
+    );
+    await tester.pumpAndSettle();
+
+    await tester.fling(
+      find.text('Swipe this notification away.'),
+      const Offset(600, 0),
+      2000,
+    );
+    for (var frame = 0; frame < 40; frame++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+
+    expect(dismissCount, 1);
+    expect(find.text('Swipe this notification away.'), findsNothing);
   });
 }

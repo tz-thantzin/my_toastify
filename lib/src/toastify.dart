@@ -57,32 +57,14 @@ class Toastify {
     bool pauseOnInteraction = true,
   }) {
     if (!context.mounted) {
-      throw ToastifyException(
+      throw const ToastifyException(
         'Cannot show toast: The provided BuildContext is not mounted. '
         'Make sure the widget is still in the tree when calling Toastify.show().',
       );
     }
 
-    if (message.trim().isEmpty || message.length < 5) {
-      throw ToastifyException(
-        'Message must be at least 5 characters and not empty.',
-      );
-    }
-
-    if (widthFactor != null && (widthFactor <= 0 || widthFactor > 1)) {
-      throw ToastifyException(
-        'widthFactor must be greater than 0 and less than or equal to 1.',
-      );
-    }
-
-    if (maxWidth != null && maxWidth <= 0) {
-      throw ToastifyException('maxWidth must be greater than 0.');
-    }
-
-    final id = toastId ?? DateTime.now().microsecondsSinceEpoch.toString();
-
     final details = ToastDetails(
-      id: id,
+      id: toastId ?? _ToastManager.generateId(),
       message: message,
       title: title,
       type: type,
@@ -110,10 +92,10 @@ class Toastify {
       isAutoDismissible: isAutoDismissible,
       showProgressBar: showProgressBar,
       pauseOnInteraction: pauseOnInteraction,
-    );
+    ).._validate();
 
     _manager.show(context, details);
-    return id;
+    return details.id;
   }
 
   /// Dismisses a toast by its id.
@@ -133,6 +115,6 @@ class Toastify {
 
   /// Dismisses **all** currently visible toasts.
   ///
-  /// The exit animation runs for each toast before it is removed.
+  /// Toasts are removed immediately, without running their exit animation.
   static void dismissAll() => _manager.dismissAll();
 }

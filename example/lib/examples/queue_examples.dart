@@ -53,27 +53,13 @@ List<DemoSection> buildV2FeatureDemoSections(ToastifyController controller) => [
           DemoExample(
             title: 'Place a toast in the top-right corner',
             description: 'Pin a compact notification to a screen corner.',
-            onRun: (_) => controller.show(
-              title: 'Corner position',
-              message: 'This toast is pinned to the top-right corner.',
-              type: ToastType.info,
-              style: ToastStyle.minimal,
-              position: ToastPosition.topRight,
-              duration: const Duration(seconds: 2),
-            ),
+            onRun: (_) => showCornerToast(controller),
           ),
           DemoExample(
             title: 'Center a toast',
             description:
                 'Show an important update at the center of the screen.',
-            onRun: (_) => controller.show(
-              title: 'Centered update',
-              message: 'This notification appears in the center.',
-              type: ToastType.success,
-              style: ToastStyle.minimal,
-              position: ToastPosition.center,
-              duration: const Duration(seconds: 2),
-            ),
+            onRun: (_) => showCenteredToast(controller),
           ),
         ],
       ),
@@ -146,36 +132,46 @@ void showAccessibleToast(ToastifyController controller) {
   );
 }
 
+void showCornerToast(ToastifyController controller) {
+  controller.show(
+    title: 'Corner position',
+    message: 'This toast is pinned to the top-right corner.',
+    type: ToastType.info,
+    style: ToastStyle.minimal,
+    position: ToastPosition.topRight,
+    duration: const Duration(seconds: 2),
+  );
+}
+
+void showCenteredToast(ToastifyController controller) {
+  controller.show(
+    title: 'Centered update',
+    message: 'This notification appears in the center.',
+    type: ToastType.success,
+    style: ToastStyle.minimal,
+    position: ToastPosition.center,
+    duration: const Duration(seconds: 2),
+  );
+}
+
+/// Runs the demo named [feature], or every v2 demo when there is no match.
 void showV2FeaturePreview(ToastifyController controller, {String? feature}) {
-  if (feature == 'dedupe') {
-    showDeduplicatedSyncUpdates(controller);
-  } else if (feature == 'theme') {
-    showThemedToast(controller);
-  } else if (feature == 'accessibility') {
-    showAccessibleToast(controller);
-  } else if (feature == 'corner') {
-    controller.show(
-      title: 'Corner position',
-      message: 'This toast is pinned to the top-right corner.',
-      type: ToastType.info,
-      style: ToastStyle.minimal,
-      position: ToastPosition.topRight,
-      duration: const Duration(seconds: 2),
-    );
-  } else if (feature == 'center') {
-    controller.show(
-      title: 'Centered update',
-      message: 'This notification appears in the center.',
-      type: ToastType.success,
-      style: ToastStyle.minimal,
-      position: ToastPosition.center,
-      duration: const Duration(seconds: 2),
-    );
-  } else {
-    showDeduplicatedSyncUpdates(controller);
-    showThemedToast(controller);
-    showAccessibleToast(controller);
-    showV2FeaturePreview(controller, feature: 'corner');
-    showV2FeaturePreview(controller, feature: 'center');
+  switch (feature) {
+    case 'dedupe':
+      showDeduplicatedSyncUpdates(controller);
+    case 'theme':
+      showThemedToast(controller);
+    case 'accessibility':
+      showAccessibleToast(controller);
+    case 'corner':
+      showCornerToast(controller);
+    case 'center':
+      showCenteredToast(controller);
+    default:
+      showDeduplicatedSyncUpdates(controller);
+      showThemedToast(controller);
+      showAccessibleToast(controller);
+      showCornerToast(controller);
+      showCenteredToast(controller);
   }
 }

@@ -2,154 +2,106 @@ part of '../toastify.dart';
 
 class _ToastManager {
   _ToastManager._();
+
   static final _ToastManager instance = _ToastManager._();
+
+  static int _nextId = 0;
 
   final List<_ToastQueueEntry> _entries = [];
 
-  void show(BuildContext context, ToastDetails details) {
-    if (!context.mounted) return;
+  /// The counter keeps ids unique when several toasts share a timestamp.
+  static String generateId() =>
+      'toastify-${DateTime.now().microsecondsSinceEpoch}-${_nextId++}';
 
-    if (details.deduplicationKey != null) {
-      final duplicate = _entries.cast<_ToastQueueEntry?>().firstWhere(
-            (entry) => entry?.deduplicationKey == details.deduplicationKey,
-            orElse: () => null,
-          );
-      if (duplicate != null) {
-        _remove(duplicate.entry, duplicate.onDismiss);
-      }
+  /// Inserts a toast into the overlay above [context].
+  ///
+  /// [onRemoved] runs however the toast is removed, while
+  /// [ToastDetails.onDismiss] is skipped for programmatic dismissals.
+  void show(
+    BuildContext context,
+    ToastDetails details, {
+    VoidCallback? onRemoved,
+  }) {
+    final overlay = Overlay.of(context);
+
+    final key = details.deduplicationKey;
+    if (key != null) {
+      final duplicate = _find((toast) => toast.details.deduplicationKey == key);
+      if (duplicate != null) _remove(duplicate, notify: true);
     }
 
-    final overlay = Overlay.of(context);
-    late OverlayEntry entry;
-
-    entry = OverlayEntry(
+    late final _ToastQueueEntry toast;
+    toast = _ToastQueueEntry(
+      details: details,
+      onTimeout: () => _remove(toast, notify: true),
+      onRemoved: onRemoved,
+    );
+    toast.overlayEntry = OverlayEntry(
       builder: (_) => _ToastStackHost(
         details: details,
-        allEntries: _entries,
-        currentEntry: entry,
-        onDismiss: () => _remove(entry, details.onDismiss),
-        onPauseTimer: () => _pauseTimer(entry),
-        onResumeTimer: () => _resumeTimer(entry, details.onDismiss),
+        stackIndex: _stackIndexOf(toast),
+        onDismiss: () => _remove(toast, notify: true),
+        onPauseTimer: toast.pauseTimer,
+        onResumeTimer: toast.startTimer,
       ),
-    );
+    )..addListener(() => _forgetIfUnmounted(toast));
 
-    final queueEntry = _ToastQueueEntry(
-      id: details.id,
-      entry: entry,
-      style: details.style,
-      position: details.position,
-      deduplicationKey: details.deduplicationKey,
-      onDismiss: details.onDismiss,
-      createdAt: DateTime.now(),
-      remainingDuration: details.duration,
-    );
-
-    queueEntry.mountedStateListener = () {
-      if (entry.mounted) {
-        return;
-      }
-
-      entry.removeListener(queueEntry.mountedStateListener!);
-      queueEntry.dismissTimer?.cancel();
-      _entries.removeWhere((e) => e.entry == entry);
-    };
-
-    entry.addListener(queueEntry.mountedStateListener!);
-
-    _entries.add(queueEntry);
-    overlay.insert(entry);
-
-    if (details.isAutoDismissible) {
-      _startTimer(queueEntry, details.onDismiss);
-    }
+    _entries.add(toast);
+    overlay.insert(toast.overlayEntry);
+    toast.startTimer();
   }
 
-  void _startTimer(_ToastQueueEntry entry, VoidCallback? onDismiss) {
-    entry.timerStopwatch = Stopwatch()..start();
-    entry.dismissTimer = Timer(entry.remainingDuration, () {
-      if (_entries.any((e) => e.entry == entry.entry && entry.entry.mounted)) {
-        _remove(entry.entry, onDismiss);
-      }
-    });
-  }
+  bool dismissById(String id) =>
+      _dismiss(_find((toast) => toast.details.id == id));
 
-  void _pauseTimer(OverlayEntry overlayEntry) {
-    final entry = _entries.cast<_ToastQueueEntry?>().firstWhere(
-          (candidate) => candidate?.entry == overlayEntry,
-          orElse: () => null,
-        );
-    if (entry == null || entry.dismissTimer == null) return;
+  bool dismissFirst() => _dismiss(_entries.firstOrNull);
 
-    entry.timerStopwatch?.stop();
-    entry.remainingDuration -= entry.timerStopwatch?.elapsed ?? Duration.zero;
-    entry.dismissTimer?.cancel();
-    entry.dismissTimer = null;
-    entry.timerStopwatch = null;
-  }
+  bool dismissLast() => _dismiss(_entries.lastOrNull);
 
-  void _resumeTimer(OverlayEntry overlayEntry, VoidCallback? onDismiss) {
-    final entry = _entries.cast<_ToastQueueEntry?>().firstWhere(
-          (candidate) => candidate?.entry == overlayEntry,
-          orElse: () => null,
-        );
-    if (entry == null || entry.dismissTimer != null) return;
+  void dismissAll() => List.of(_entries).forEach(_remove);
 
-    if (entry.remainingDuration <= Duration.zero) {
-      _remove(overlayEntry, onDismiss);
-    } else {
-      _startTimer(entry, onDismiss);
-    }
-  }
+  bool _dismiss(_ToastQueueEntry? toast) {
+    if (toast == null) return false;
 
-  void _remove(OverlayEntry entry, VoidCallback? callback) {
-    final index = _entries.indexWhere((e) => e.entry == entry);
-    if (index == -1) return;
-
-    final removedEntry = _entries.removeAt(index);
-    removedEntry.dismissTimer?.cancel();
-    if (removedEntry.mountedStateListener != null) {
-      entry.removeListener(removedEntry.mountedStateListener!);
-    }
-    if (entry.mounted) {
-      entry.remove();
-    }
-    callback?.call();
-
-    // Rebuild remaining entries in same group
-    final remaining = _entries.where((e) => e.entry.mounted);
-    for (final e in remaining) {
-      e.entry.markNeedsBuild();
-    }
-  }
-
-  bool dismissById(String id) {
-    final entry = _entries.cast<_ToastQueueEntry?>().firstWhere(
-          (e) => e?.id == id,
-          orElse: () => null,
-        );
-    if (entry == null) return false;
-    _remove(entry.entry, null);
+    _remove(toast);
     return true;
   }
 
-  bool dismissFirst() =>
-      _entries.isNotEmpty ? dismissById(_entries.first.id) : false;
-  bool dismissLast() =>
-      _entries.isNotEmpty ? dismissById(_entries.last.id) : false;
+  void _remove(_ToastQueueEntry toast, {bool notify = false}) {
+    if (!_entries.remove(toast)) return;
 
-  void dismissAll({bool animated = true}) {
-    for (final e in List.of(_entries)) {
-      e.dismissTimer?.cancel();
-      if (e.mountedStateListener != null) {
-        e.entry.removeListener(e.mountedStateListener!);
-      }
+    toast.cancelTimer();
+    toast.overlayEntry
+      ..remove()
+      ..dispose();
+    toast.onRemoved?.call();
+    if (notify) toast.details.onDismiss?.call();
 
-      if (animated && e.entry.mounted) {
-        e.entry.markNeedsBuild(); // trigger exit animation
-      } else if (e.entry.mounted) {
-        e.entry.remove();
-      }
+    // The rest of the stack moves up to fill the gap.
+    for (final remaining in _entries) {
+      remaining.overlayEntry.markNeedsBuild();
     }
-    _entries.clear();
   }
+
+  /// Drops a toast whose overlay was torn down before it could be dismissed.
+  void _forgetIfUnmounted(_ToastQueueEntry toast) {
+    if (toast.overlayEntry.mounted) return;
+
+    toast.cancelTimer();
+    _entries.remove(toast);
+  }
+
+  _ToastQueueEntry? _find(bool Function(_ToastQueueEntry toast) test) =>
+      _entries.where(test).firstOrNull;
+
+  /// Depth of [toast] among toasts sharing its style and position, where the
+  /// newest is `0`. Returns `-1` once the toast has been removed.
+  int _stackIndexOf(_ToastQueueEntry toast) => _entries.reversed
+      .where(
+        (other) =>
+            other.details.style == toast.details.style &&
+            other.details.position == toast.details.position,
+      )
+      .toList(growable: false)
+      .indexOf(toast);
 }

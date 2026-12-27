@@ -1,3 +1,15 @@
+## 2.0.1
+### Changed
+- Simplified toast, queue, and layout internals. The public API and toast appearance are unchanged.
+
+### Fixed
+- Toasts with `isAutoDismissible: false` no longer disappear after being hovered or long-pressed.
+- `Toastify.dismissAll()` and same-frame deduplication now remove their overlay entries instead of leaving empty ones behind.
+- Dismissing a controller's toast through `Toastify` now frees its slot, so queued toasts are no longer blocked.
+- `ToastQueuePolicy.replaceOldest` now works when a replaced toast's deduplication key is reused.
+- Swiping a toast away no longer throws in debug mode when other toasts change right afterwards.
+- `semanticLabel` now replaces the title and message for screen readers instead of being read along with them.
+
 ## 2.0.0
 ### Added
 - Added `ToastifyHost` and `ToastifyController` for app-level toast management without passing a page `BuildContext` to each call.

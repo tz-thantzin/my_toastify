@@ -77,12 +77,14 @@ List<DemoSection> buildCustomizationDemoSections() {
         ),
         DemoExample(
           title: 'Border + shadow styling',
-          description: 'Demonstrates visual customization without changing layout.',
+          description:
+              'Demonstrates visual customization without changing layout.',
           onRun: (context) {
             Toastify.show(
               context,
               title: 'Styled surface',
-              message: 'This toast uses an outline and a softer elevated shadow.',
+              message:
+                  'This toast uses an outline and a softer elevated shadow.',
               type: ToastType.success,
               position: ToastPosition.top,
               style: ToastStyle.snackBar,

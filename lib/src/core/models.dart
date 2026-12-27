@@ -41,6 +41,7 @@ class ToastifyThemeData {
   /// Shared shadow list.
   final List<BoxShadow>? boxShadow;
 
+  /// Accent for [type], falling back to the package default color.
   Color accentFor(ToastType type) => switch (type) {
         ToastType.info => infoColor ?? Colors.blueAccent,
         ToastType.success => successColor ?? Colors.green,
@@ -170,33 +171,66 @@ class ToastDetails {
     this.showProgressBar = false,
     this.pauseOnInteraction = true,
   });
+
+  /// Throws a [ToastifyException] if the message or sizing can't be displayed.
+  void _validate() {
+    if (message.trim().isEmpty || message.length < 5) {
+      throw const ToastifyException(
+        'Message must be at least 5 characters and not empty.',
+      );
+    }
+
+    final widthFactor = this.widthFactor;
+    if (widthFactor != null && (widthFactor <= 0 || widthFactor > 1)) {
+      throw const ToastifyException(
+        'widthFactor must be greater than 0 and less than or equal to 1.',
+      );
+    }
+
+    final maxWidth = this.maxWidth;
+    if (maxWidth != null && maxWidth <= 0) {
+      throw const ToastifyException('maxWidth must be greater than 0.');
+    }
+  }
 }
 
-/// Internal representation of a toast entry in the queue.
-///
-/// This class is not part of the public API and should not be used directly.
-/// It is intentionally private but documented for clarity and testing.
+/// A toast that has been inserted into an overlay, with its dismiss countdown.
 class _ToastQueueEntry {
-  final String id;
-  final OverlayEntry entry;
-  final ToastStyle style;
-  final ToastPosition position;
-  final String? deduplicationKey;
-  final VoidCallback? onDismiss;
-  final DateTime createdAt;
-  Timer? dismissTimer;
-  Duration remainingDuration;
-  Stopwatch? timerStopwatch;
-  VoidCallback? mountedStateListener;
-
   _ToastQueueEntry({
-    required this.id,
-    required this.entry,
-    required this.style,
-    required this.position,
-    this.deduplicationKey,
-    this.onDismiss,
-    required this.createdAt,
-    required this.remainingDuration,
-  });
+    required this.details,
+    required this.onTimeout,
+    this.onRemoved,
+  }) : _remaining = details.duration;
+
+  final ToastDetails details;
+  final VoidCallback onTimeout;
+  final VoidCallback? onRemoved;
+  late final OverlayEntry overlayEntry;
+
+  final Stopwatch _stopwatch = Stopwatch();
+  Duration _remaining;
+  Timer? _timer;
+
+  /// Starts the countdown, or resumes it with the time left after a pause.
+  void startTimer() {
+    if (!details.isAutoDismissible || _timer != null) return;
+
+    _stopwatch
+      ..reset()
+      ..start();
+    _timer = Timer(_remaining, onTimeout);
+  }
+
+  void pauseTimer() {
+    if (_timer == null) return;
+
+    cancelTimer();
+    _stopwatch.stop();
+    _remaining -= _stopwatch.elapsed;
+  }
+
+  void cancelTimer() {
+    _timer?.cancel();
+    _timer = null;
+  }
 }

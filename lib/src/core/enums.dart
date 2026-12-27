@@ -15,6 +15,15 @@ enum ToastType {
   error,
 }
 
+extension on ToastType {
+  IconData get icon => switch (this) {
+        ToastType.info => Icons.info_outline,
+        ToastType.success => Icons.check_circle_outline,
+        ToastType.warning => Icons.warning_amber_outlined,
+        ToastType.error => Icons.error_outline,
+      };
+}
+
 /// Where the toast should appear on the screen.
 enum ToastPosition {
   /// Appears at the top of the screen (under the status bar).
@@ -51,6 +60,12 @@ extension on ToastPosition {
       this == ToastPosition.bottomRight;
 
   bool get isCenter => this == ToastPosition.center;
+
+  bool get isCorner =>
+      this == ToastPosition.topLeft ||
+      this == ToastPosition.topRight ||
+      this == ToastPosition.bottomLeft ||
+      this == ToastPosition.bottomRight;
 }
 
 /// The visual style of the toast.
