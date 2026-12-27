@@ -8,11 +8,14 @@
 /// - Multiple toast styles: `ToastStyle.snackBar`, `ToastStyle.banner`, and
 ///   `ToastStyle.minimal`
 /// - Stack up to 3 toasts with nice scale animation
-/// - Top or bottom positioning
+/// - Top, bottom, corner, or center positioning
 /// - Auto-dismiss with custom duration
 /// - Swipe horizontally to dismiss
 /// - Custom leading widget, action widget, colors, shadows, curves and layout
-/// - Full control: dismiss by id, dismiss first/last, dismiss all
+/// - Loading toasts that update in place or follow a `Future`
+/// - App-wide styling through `ThemeData.extensions`
+/// - Custom toast bodies that keep the built-in queueing and gestures
+/// - Full control: a handle per toast, dismiss first/last, dismiss all
 ///
 /// ## Quick example
 /// ```dart

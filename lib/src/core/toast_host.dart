@@ -12,15 +12,6 @@ enum ToastQueuePolicy {
   replaceOldest,
 }
 
-class _QueuedToast {
-  const _QueuedToast(
-      {required this.id, required this.show, this.deduplicationKey});
-
-  final String id;
-  final VoidCallback show;
-  final String? deduplicationKey;
-}
-
 /// Controls toast notifications shown by a [ToastifyHost].
 ///
 /// Create one controller and pass it to a host near the root of the app. The
@@ -44,29 +35,34 @@ class ToastifyController {
   final ToastifyThemeData? theme;
 
   BuildContext? _context;
-  final List<String> _activeIds = [];
-  final List<_QueuedToast> _pending = [];
-  final Map<String, String> _activeDeduplicationKeys = {};
-  static int _nextId = 0;
+
+  /// Toasts taking up a slot, including those animating out.
+  final List<_ToastEntry> _shown = [];
+  final List<_ToastEntry> _pending = [];
+
+  /// Visible and queued toasts, oldest first.
+  Iterable<_ToastEntry> get _active =>
+      _shown.followedBy(_pending).where((toast) => toast.isActive);
 
   void _attach(BuildContext context) => _context = context;
 
   void _detach(BuildContext context) {
-    if (identical(_context, context)) {
-      _context = null;
-      for (final id in List<String>.of(_activeIds)) {
-        Toastify.dismissById(id);
-      }
-      _activeIds.clear();
-      _activeDeduplicationKeys.clear();
-      _pending.clear();
-    }
+    if (!identical(_context, context)) return;
+
+    _context = null;
+    dismissAll();
+    // Toasts torn down together with their overlay never report their removal.
+    _shown.clear();
   }
 
-  /// Shows a toast through the host and returns its generated identifier.
+  /// Shows a toast through the host, or queues it if there is no free slot.
   ///
-  /// Throws [ToastifyException] if no mounted [ToastifyHost] uses this
-  /// controller.
+  /// Returns the toast's id, either [toastId] or a generated one. Pass it to
+  /// [handleOf] to update the toast, or to [dismissById] to dismiss it.
+  ///
+  /// Throws a [ToastifyException] if no mounted [ToastifyHost] uses this
+  /// controller, if [toastId] is already in use, if the [message] is empty, or
+  /// if [widthFactor] / [maxWidth] contain invalid values.
   String show({
     required String message,
     String? toastId,
@@ -94,50 +90,17 @@ class ToastifyController {
     Curve dismissCurve = Curves.easeInBack,
     Duration animationDuration = const Duration(milliseconds: 400),
     VoidCallback? onDismiss,
+    ValueChanged<ToastDismissReason>? onDismissWithReason,
     bool isAutoDismissible = true,
     bool showProgressBar = false,
+    double? progress,
     bool pauseOnInteraction = true,
-  }) {
-    final context = _context;
-    if (context == null || !context.mounted) {
-      throw ToastifyException(
-        'Cannot show toast: No mounted ToastifyHost is attached to this controller.',
-      );
-    }
-    if (message.trim().isEmpty || message.length < 5) {
-      throw ToastifyException(
-        'Message must be at least 5 characters and not empty.',
-      );
-    }
-    if (widthFactor != null && (widthFactor <= 0 || widthFactor > 1)) {
-      throw ToastifyException(
-        'widthFactor must be greater than 0 and less than or equal to 1.',
-      );
-    }
-    if (maxWidth != null && maxWidth <= 0) {
-      throw ToastifyException('maxWidth must be greater than 0.');
-    }
-
-    final id = toastId ??
-        'toastify-${DateTime.now().microsecondsSinceEpoch}-${_nextId++}';
-    if (_activeIds.contains(id) || _pending.any((toast) => toast.id == id)) {
-      throw ToastifyException('A toast with id "$id" is already queued.');
-    }
-    late final _QueuedToast request;
-    request = _QueuedToast(
-      id: id,
-      deduplicationKey: deduplicationKey,
-      show: () {
-        final attachedContext = _context;
-        if (attachedContext == null || !attachedContext.mounted) return;
-        _activeIds.add(id);
-        if (deduplicationKey != null) {
-          _activeDeduplicationKeys[deduplicationKey] = id;
-        }
-        Toastify.show(
-          attachedContext,
+    ToastBuilder? builder,
+  }) =>
+      _present(
+        ToastDetails(
+          id: toastId ?? _ToastManager.generateId(),
           message: message,
-          toastId: id,
           title: title,
           type: type,
           deduplicationKey: deduplicationKey,
@@ -160,106 +123,157 @@ class ToastifyController {
           appearCurve: appearCurve,
           dismissCurve: dismissCurve,
           animationDuration: animationDuration,
-          onDismiss: () {
-            _finish(id);
-            onDismiss?.call();
-          },
+          onDismiss: onDismiss,
+          onDismissWithReason: onDismissWithReason,
           isAutoDismissible: isAutoDismissible,
           showProgressBar: showProgressBar,
+          progress: progress,
           pauseOnInteraction: pauseOnInteraction,
-        );
-      },
-    );
+          builder: builder,
+        ),
+      ).id;
 
-    if (deduplicationKey != null) {
-      final pendingIndex = _pending.indexWhere(
-        (toast) => toast.deduplicationKey == deduplicationKey,
+  /// Shows a loading toast that turns into the outcome of [future].
+  ///
+  /// [success] and [error] build the final message, which stays visible for
+  /// [duration]. Nothing more is shown if the user dismisses the loading toast
+  /// first. Returns [future], so its value can be awaited directly:
+  ///
+  /// ```dart
+  /// final user = await controller.promise(
+  ///   api.saveProfile(),
+  ///   loading: 'Saving profile...',
+  ///   success: (user) => 'Saved ${user.name}.',
+  ///   error: (error) => 'Could not save: $error',
+  /// );
+  /// ```
+  Future<T> promise<T>(
+    Future<T> future, {
+    required String loading,
+    required String Function(T value) success,
+    required String Function(Object error) error,
+    ToastPosition position = ToastPosition.bottom,
+    ToastStyle style = ToastStyle.snackBar,
+    ToastifyThemeData? theme,
+    Duration duration = const Duration(seconds: 3),
+  }) {
+    _present(
+      ToastDetails(
+        id: _ToastManager.generateId(),
+        message: loading,
+        type: ToastType.loading,
+        position: position,
+        style: style,
+        theme: theme ?? this.theme,
+        duration: duration,
+      ),
+    )._follow(future, success: success, error: error);
+    return future;
+  }
+
+  /// The handle of a visible or queued toast, or `null` if there is none with
+  /// that id.
+  ToastHandle? handleOf(String id) => _active.withId(id)?.handle;
+
+  ToastHandle _present(ToastDetails details) {
+    final context = _context;
+    if (context == null || !context.mounted) {
+      throw const ToastifyException(
+        'Cannot show toast: No mounted ToastifyHost is attached to this controller.',
       );
-      if (pendingIndex >= 0) {
-        _pending[pendingIndex] = request;
-        return id;
-      }
-
-      final activeId = _activeDeduplicationKeys[deduplicationKey];
-      if (activeId != null) {
-        Toastify.dismissById(activeId);
-        _activeIds.remove(activeId);
-        _activeDeduplicationKeys.remove(deduplicationKey);
-        _pending.insert(0, request);
-        _drain();
-        return id;
-      }
     }
 
-    if (_activeIds.length < maxVisibleToasts) {
-      _pending.add(request);
-      _drain();
-    } else {
+    details._validate();
+    if (_active.withId(details.id) != null) {
+      throw ToastifyException(
+        'A toast with id "${details.id}" is already visible or queued.',
+      );
+    }
+
+    final toast = _ToastEntry(details);
+    _enqueue(toast);
+    return toast.handle;
+  }
+
+  void _enqueue(_ToastEntry toast) {
+    if (_replaceDuplicate(toast)) return;
+
+    if (_active.length >= maxVisibleToasts) {
       switch (queuePolicy) {
         case ToastQueuePolicy.queue:
-          _pending.add(request);
-        case ToastQueuePolicy.dropNewest:
           break;
+        case ToastQueuePolicy.dropNewest:
+          toast.isActive = false;
+          return;
         case ToastQueuePolicy.replaceOldest:
-          if (_activeIds.isNotEmpty) {
-            final oldestId = _activeIds.removeAt(0);
-            Toastify.dismissById(oldestId);
-            _pending.insert(0, request);
-          } else if (_pending.isNotEmpty) {
-            _pending.removeAt(0);
-            _pending.add(request);
-          }
-          _drain();
+          _ToastManager.instance
+              .dismiss(_active.first, ToastDismissReason.replaced);
       }
     }
-    return id;
+
+    _pending.add(toast);
+    _showPending();
   }
 
-  void _drain() {
-    while (_activeIds.length < maxVisibleToasts && _pending.isNotEmpty) {
-      _pending.removeAt(0).show();
+  /// Swaps [toast] in for one with the same deduplication key, if there is one.
+  bool _replaceDuplicate(_ToastEntry toast) {
+    final duplicate =
+        _active.withDeduplicationKey(toast.details.deduplicationKey);
+    if (duplicate == null) return false;
+
+    // A queued duplicate keeps its turn. A visible one gives up its slot, so
+    // the replacement goes to the front of the queue to claim it.
+    final queueIndex = _pending.indexOf(duplicate);
+    if (queueIndex == -1) {
+      _pending.insert(0, toast);
+    } else {
+      _pending[queueIndex] = toast;
     }
-  }
-
-  void _finish(String id) {
-    _activeIds.remove(id);
-    _activeDeduplicationKeys.removeWhere((_, activeId) => activeId == id);
-    _drain();
-  }
-
-  /// Dismisses a toast by its id.
-  bool dismissById(String id) {
-    final pendingIndex = _pending.indexWhere((toast) => toast.id == id);
-    if (pendingIndex >= 0) {
-      _pending.removeAt(pendingIndex);
-      return true;
-    }
-    if (!_activeIds.contains(id) || !Toastify.dismissById(id)) return false;
-    _finish(id);
+    _ToastManager.instance.dismiss(duplicate, ToastDismissReason.replaced);
+    _showPending();
     return true;
   }
 
-  /// Dismisses the oldest visible toast.
-  bool dismissFirst() {
-    if (_activeIds.isNotEmpty) return dismissById(_activeIds.first);
-    return _pending.isNotEmpty ? dismissById(_pending.first.id) : false;
-  }
+  void _showPending() {
+    while (_shown.length < maxVisibleToasts && _pending.isNotEmpty) {
+      final context = _context;
+      if (context == null || !context.mounted) return;
 
-  /// Dismisses the newest visible toast.
-  bool dismissLast() {
-    if (_pending.isNotEmpty) return dismissById(_pending.last.id);
-    return _activeIds.isNotEmpty ? dismissById(_activeIds.last) : false;
-  }
+      final toast = _pending.removeAt(0);
+      if (!toast.isActive) continue;
 
-  /// Dismisses all currently visible toasts.
-  void dismissAll() {
-    _pending.clear();
-    for (final id in List<String>.of(_activeIds)) {
-      Toastify.dismissById(id);
+      _shown.add(toast);
+      _ToastManager.instance.show(
+        context,
+        toast,
+        onRemoved: () {
+          _shown.remove(toast);
+          _showPending();
+        },
+      );
     }
-    _activeIds.clear();
-    _activeDeduplicationKeys.clear();
   }
+
+  /// Dismisses a visible or queued toast by its id.
+  bool dismissById(String id) => _dismiss(_active.withId(id));
+
+  /// Dismisses the oldest toast, starting with the visible ones.
+  bool dismissFirst() => _dismiss(_active.firstOrNull);
+
+  /// Dismisses the newest toast, starting with the ones still queued.
+  bool dismissLast() => _dismiss(_active.lastOrNull);
+
+  /// Dismisses all visible toasts and clears the queue.
+  void dismissAll() {
+    // Newest first, so a freed slot never goes to a toast that is next in line
+    // to be dismissed.
+    _active.toList().reversed.forEach(_dismiss);
+    _pending.clear();
+  }
+
+  bool _dismiss(_ToastEntry? toast) =>
+      toast != null &&
+      _ToastManager.instance.dismiss(toast, ToastDismissReason.programmatic);
 }
 
 /// Provides a host context for notifications controlled by [controller].
@@ -285,37 +299,36 @@ class ToastifyHost extends StatefulWidget {
 }
 
 class _ToastifyHostState extends State<ToastifyHost> {
-  BuildContext? _attachedContext;
+  BuildContext? _overlayContext;
+
+  void _detachFrom(ToastifyController controller) {
+    final context = _overlayContext;
+    if (context != null) controller._detach(context);
+  }
 
   @override
   void didUpdateWidget(covariant ToastifyHost oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
-      final context = _attachedContext;
-      if (context != null) oldWidget.controller._detach(context);
-      if (context != null) widget.controller._attach(context);
+      _detachFrom(oldWidget.controller);
     }
   }
 
   @override
   void dispose() {
-    final context = _attachedContext;
-    if (context != null) widget.controller._detach(context);
+    _detachFrom(widget.controller);
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => Overlay(
-        initialEntries: [
-          OverlayEntry(
-            builder: (_) => Builder(
-              builder: (hostContext) {
-                _attachedContext = hostContext;
-                widget.controller._attach(hostContext);
-                return widget.child;
-              },
-            ),
-          ),
-        ],
+  Widget build(BuildContext context) => Overlay.wrap(
+        child: Builder(
+          builder: (overlayContext) {
+            // Toasts need a context below the overlay they are inserted into.
+            _overlayContext = overlayContext;
+            widget.controller._attach(overlayContext);
+            return widget.child;
+          },
+        ),
       );
 }

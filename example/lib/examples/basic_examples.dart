@@ -37,7 +37,8 @@ List<DemoSection> buildBasicDemoSections() {
               position: ToastPosition.top,
               style: ToastStyle.snackBar,
               duration: const Duration(seconds: 3),
-              onDismiss: () => debugPrint('Top success snackbar dismissed.'),
+              onDismissWithReason: (reason) =>
+                  debugPrint('Top success snackbar dismissed: ${reason.name}'),
             );
           },
         ),

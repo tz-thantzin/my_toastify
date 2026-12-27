@@ -7,7 +7,7 @@ A beautiful, customizable **toast notification system** for Flutter.
 Supports banners, snackbars, custom icons, actions, and multiple stacking positions.
 
 ---
-<img src="display/demos/v2_features.gif" alt="Toastify v2 deduplication, themes, accessibility, and positions" width="800" />
+<img src="display/demos/live_toasts.gif" alt="Toastify live progress, loading toasts that follow a Future, and a custom toast body" width="800" />
 
 ---
 ## 🚀 Features
@@ -25,12 +25,40 @@ Supports banners, snackbars, custom icons, actions, and multiple stacking positi
 - Reuse shared colors, surfaces, corners, and shadows with `ToastifyThemeData`
 - Announce toast updates with screen reader live regions
 - Position toasts in screen corners or at the center
+- Update a visible toast in place, including its progress
+- Show the loading, success, and error states of a `Future` in one toast
+- Style every toast through `ThemeData.extensions`
+- Draw your own toast body with a `builder`
 
 ---
 
 ## 🎬 Animated examples
 
 These GIFs show every demo in the [example app](example/README.md). Run the app to try the controls yourself.
+
+### Upload with progress
+
+Show a `ToastType.loading` toast and call `update` on its `ToastHandle`.
+
+![Loading toast counting up to 100 percent and turning into a success toast](display/demos/upload_progress.gif)
+
+### Follow a successful request
+
+Pass a `Future` to `promise` to show its result in the same toast.
+
+![Loading toast turning into a success message](display/demos/promise_success.gif)
+
+### Follow a failing request
+
+The `error` callback of `promise` builds the message when the `Future` fails.
+
+![Loading toast turning into an error message](display/demos/promise_error.gif)
+
+### Custom toast body
+
+Pass a `builder` to draw your own toast.
+
+![Custom message card dismissed with its close button](display/demos/custom_body.gif)
 
 ### Minimal success card
 
@@ -128,7 +156,7 @@ $ flutter pub add my_toastify
 | toastId           | String           | Unique ID generated   | Toast identifier for dismissing by ID    |
 | message           | String           | —                     | Message text displayed in toast          |
 | title             | String?          | null                  | Optional title above message             |
-| type              | ToastType        | ToastType.info        | Defines color/icon scheme                |
+| type              | ToastType        | ToastType.info        | Defines color/icon scheme, including `loading` |
 | position          | ToastPosition    | ToastPosition.bottom  | Where toast appears                      |
 | deduplicationKey  | String?          | null                  | Replaces an existing toast with the same key |
 | theme             | ToastifyThemeData? | null                | Reusable toast colors, radius, and shadows |
@@ -148,13 +176,87 @@ $ flutter pub add my_toastify
 | duration          | Duration         | 3 seconds             | Auto dismiss time                        |
 | showProgressBar   | bool             | false                 | Show a countdown bar for auto-dismiss     |
 | pauseOnInteraction| bool             | true                  | Pause countdown on hover or long-press    |
-| onDismiss         | VoidCallback?    | null                  | Callback when toast is dismissed         |
+| progress          | double?          | null                  | Progress of a `loading` toast, 0 to 1    |
+| builder           | ToastBuilder?    | null                  | Draws a custom toast body                |
+| onDismiss         | VoidCallback?    | null                  | Callback when the toast times out or the user dismisses it |
+| onDismissWithReason | ValueChanged<ToastDismissReason>? | null | Callback for every dismissal, with its reason |
 | isAutoDismissible | bool             | true                  | Set false to prevent automatic dismissal |
-| animationDuration | Duration         | 500ms                 | Duration of entrance/exit animation      |
+| animationDuration | Duration         | 400ms                 | Duration of entrance/exit animation      |
 | appearCurve       | Curve            | Curves.easeOutBack    | Curve for show animation                 |
-| dismissCurve      | Curve            | Curves.easeIn         | Curve for dismiss animation              |
+| dismissCurve      | Curve            | Curves.easeInBack     | Curve for dismiss animation              |
+
+### Live toasts
+
+Pass the ID returned by `show` to `handleOf` to get a `ToastHandle`, which can
+change the toast while it is visible or queued. Arguments you leave out keep
+their value, and each update restarts the auto-dismiss countdown.
+`ToastType.loading` shows a spinner and never times out:
+
+```dart
+final id = Toastify.show(
+  context,
+  message: 'Uploading...',
+  type: ToastType.loading,
+  progress: 0,
+);
+
+final upload = Toastify.handleOf(id);
+upload?.update(message: '80% uploaded', progress: 0.8);
+upload?.update(message: 'Upload complete.', type: ToastType.success);
+```
+
+For a toast shown by a controller, call `handleOf` on that controller.
+
+For a single `Future`, let `promise` do the updates. It returns the same future,
+so you can await the value:
+
+```dart
+final user = await Toastify.promise(
+  context,
+  api.saveProfile(),
+  loading: 'Saving profile...',
+  success: (user) => 'Saved ${user.name}.',
+  error: (error) => 'Could not save: $error',
+);
+```
+
+Pass a `builder` to draw your own toast. Queueing, stacking, timing, and swiping
+keep working; tapping only dismisses the toast if you call `handle.dismiss`:
+
+```dart
+Toastify.show(
+  context,
+  message: 'Are we still on for lunch?',
+  builder: (context, toast, handle) => Card(
+    child: ListTile(
+      title: Text(toast.message),
+      trailing: IconButton(
+        onPressed: handle.dismiss,
+        icon: const Icon(Icons.close),
+      ),
+    ),
+  ),
+);
+```
+
+Style every toast by adding `ToastifyThemeData` to your app themes. Values set on
+a toast's own theme, or on its controller's theme if it has none, take
+precedence:
+
+```dart
+MaterialApp(
+  theme: ThemeData(
+    extensions: const [ToastifyThemeData(successColor: Color(0xFF286D65))],
+  ),
+  darkTheme: ThemeData.dark().copyWith(
+    extensions: const [ToastifyThemeData(successColor: Color(0xFF7FD1C5))],
+  ),
+);
+```
 
 ### v2 notification features
+
+<img src="display/demos/v2_features.gif" alt="Toastify v2 deduplication, themes, accessibility, and positions" width="800" />
 
 Give repeated updates the same `deduplicationKey` to replace the visible
 notification instead of stacking stale updates:
@@ -403,6 +505,23 @@ Toastify.show(
   },
 );
 ```
+
+`onDismiss` isn't called when your own code dismisses the toast. Use
+`onDismissWithReason` to hear about every dismissal and what caused it:
+
+```dart
+Toastify.show(
+  context,
+  message: 'Message deleted.',
+  onDismissWithReason: (reason) {
+    debugPrint('Toast was dismissed: ${reason.name}');
+  },
+);
+```
+
+The reason is one of `timeout`, `tap`, `swipe`, `replaced`, or `programmatic`.
+Both callbacks run after the toast has left the screen, and neither is called for
+queued toasts that were never shown.
 
 ---
 

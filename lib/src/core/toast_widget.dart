@@ -1,20 +1,29 @@
 part of '../toastify.dart';
 
+/// Toasts deeper in the stack stay alive but are not painted.
+const _maxStackedToasts = 3;
+
+/// Default width cap for minimal, centered, and corner toasts.
+const _compactMaxWidth = 420.0;
+
+/// How long a card takes to change color when its toast is updated.
+const _restyleDuration = Duration(milliseconds: 200);
+
 class _ToastStackHost extends StatefulWidget {
   final ToastDetails details;
-  final List<_ToastQueueEntry> allEntries;
-  final OverlayEntry currentEntry;
-  final VoidCallback onDismiss;
-  final VoidCallback onPauseTimer;
-  final VoidCallback onResumeTimer;
+  final ToastHandle handle;
+  final int stackIndex;
+  final bool isLeaving;
+  final ValueChanged<ToastDismissReason> onDismiss;
+  final VoidCallback onExited;
 
   const _ToastStackHost({
     required this.details,
-    required this.allEntries,
-    required this.currentEntry,
+    required this.handle,
+    required this.stackIndex,
+    required this.isLeaving,
     required this.onDismiss,
-    required this.onPauseTimer,
-    required this.onResumeTimer,
+    required this.onExited,
   });
 
   @override
@@ -24,101 +33,130 @@ class _ToastStackHost extends StatefulWidget {
 class _ToastStackHostState extends State<_ToastStackHost>
     with TickerProviderStateMixin {
   late final AnimationController _controller;
-  late final Animation<double> _fade;
+  late final CurvedAnimation _visibility;
   late final Animation<Offset> _slide;
-  AnimationController? _progressController;
-  bool _isDismissing = false;
+
+  /// Drives the countdown bar. [_timer] decides when the toast times out.
+  late final AnimationController _countdown;
+  _PausableTimer? _timer;
+  bool _isHovered = false;
+  bool _isPressed = false;
+
+  bool get _isPaused =>
+      widget.details.pauseOnInteraction && (_isHovered || _isPressed);
+
+  bool get _isHidden =>
+      widget.stackIndex == -1 || widget.stackIndex >= _maxStackedToasts;
+
+  bool get _showsCountdown =>
+      widget.details.showProgressBar && widget.details._timesOut;
 
   @override
   void initState() {
     super.initState();
+    final details = widget.details;
+
     _controller = AnimationController(
       vsync: this,
-      duration: widget.details.animationDuration,
-    );
-
-    final animation = CurvedAnimation(
+      duration: details.animationDuration,
+    )..forward();
+    _visibility = CurvedAnimation(
       parent: _controller,
-      curve: widget.details.appearCurve,
-      reverseCurve: widget.details.dismissCurve,
+      curve: details.appearCurve,
+      reverseCurve: details.dismissCurve,
     );
-
-    _fade = Tween<double>(begin: 0.0, end: 1.0).animate(animation);
     _slide = Tween<Offset>(
-      begin: Offset(
-        0,
-        widget.details.position.isCenter
-            ? 0
-            : widget.details.position.isTop
-                ? -0.8
-                : 0.8,
-      ),
+      begin: switch (details.position) {
+        ToastPosition.center => Offset.zero,
+        final position when position.isTop => const Offset(0, -0.8),
+        _ => const Offset(0, 0.8),
+      },
       end: Offset.zero,
-    ).animate(animation);
+    ).animate(_visibility);
 
-    _controller.forward();
-
-    if (widget.details.showProgressBar && widget.details.isAutoDismissible) {
-      _progressController = AnimationController(
-        vsync: this,
-        duration: widget.details.duration,
-      )..forward();
-    }
+    _countdown = AnimationController(vsync: this);
+    _restartTimer();
   }
 
-  void dismiss() {
-    if (_isDismissing || !mounted) {
+  @override
+  void didUpdateWidget(covariant _ToastStackHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isLeaving) {
+      if (!oldWidget.isLeaving) _animateOut();
       return;
     }
 
-    _isDismissing = true;
-    _controller.reverse().then((_) => widget.onDismiss());
-  }
-
-  void pauseTimer() {
-    if (!widget.details.pauseOnInteraction) return;
-    widget.onPauseTimer();
-    _progressController?.stop();
-  }
-
-  void resumeTimer() {
-    if (!widget.details.pauseOnInteraction) return;
-    widget.onResumeTimer();
-    _progressController?.forward();
+    // A hidden toast is no longer told when the pointer leaves.
+    if (_isHidden) _setInteraction(isHovered: false, isPressed: false);
+    if (widget.details != oldWidget.details) _restartTimer();
   }
 
   @override
   void dispose() {
+    _timer?.cancel();
+    _countdown.dispose();
+    _visibility.dispose();
     _controller.dispose();
-    _progressController?.dispose();
     super.dispose();
+  }
+
+  void _animateOut() {
+    _stopTimer();
+    _controller.reverse().then((_) => widget.onExited());
+  }
+
+  /// A swiped toast is already off screen, so it skips the exit animation.
+  void _handleSwipe() {
+    widget.onDismiss(ToastDismissReason.swipe);
+    widget.onExited();
+  }
+
+  void _stopTimer() {
+    _timer?.cancel();
+    _timer = null;
+    _countdown.stop();
+  }
+
+  void _restartTimer() {
+    _stopTimer();
+    if (!widget.details._timesOut) return;
+
+    _countdown
+      ..duration = widget.details.duration
+      ..value = 0;
+    _timer = _PausableTimer(
+      widget.details.duration,
+      () => widget.onDismiss(ToastDismissReason.timeout),
+    );
+    _syncTimer();
+  }
+
+  /// Runs the timer, or holds it while the user interacts with the toast.
+  void _syncTimer() {
+    final timer = _timer;
+    if (timer == null) return;
+
+    if (_isPaused) {
+      timer.pause();
+      _countdown.stop();
+    } else {
+      timer.start();
+      if (_showsCountdown) _countdown.forward();
+    }
+  }
+
+  void _setInteraction({bool? isHovered, bool? isPressed}) {
+    _isHovered = isHovered ?? _isHovered;
+    _isPressed = isPressed ?? _isPressed;
+    _syncTimer();
   }
 
   @override
   Widget build(BuildContext context) {
-    final entriesInGroup = widget.allEntries
-        .where(
-          (entry) =>
-              entry.style == widget.details.style &&
-              entry.position == widget.details.position,
-        )
-        .toList(growable: false)
-        .reversed
-        .toList(growable: false);
+    if (_isHidden) return const SizedBox.shrink();
 
-    final stackIndex = entriesInGroup.indexWhere(
-      (entry) => entry.entry == widget.currentEntry,
-    );
-
-    if (stackIndex == -1 || stackIndex >= 3) {
-      return const SizedBox.shrink();
-    }
-
-    final layout = _ToastLayoutResolver(
-      context: context,
-      details: widget.details,
-      stackIndex: stackIndex,
-    ).resolve();
+    final details = widget.details;
+    final layout = _ToastLayout.resolve(context, details, widget.stackIndex);
 
     return Positioned(
       top: layout.top,
@@ -126,78 +164,47 @@ class _ToastStackHostState extends State<_ToastStackHost>
       left: 0,
       right: 0,
       child: Padding(
-        padding: layout.outerPadding,
+        padding: layout.padding,
         child: Align(
           alignment: layout.alignment,
-          child: _buildResponsiveToast(layout.scale),
+          child: LayoutBuilder(
+            builder: (context, constraints) => SizedBox(
+              width: math.min(
+                constraints.maxWidth * (details.widthFactor ?? 1),
+                layout.maxWidth,
+              ),
+              child: IgnorePointer(
+                ignoring: widget.isLeaving,
+                child: _AnimatedToast(
+                  id: details.id,
+                  fade: _visibility,
+                  slide: _slide,
+                  scale: layout.scale,
+                  position: details.position,
+                  onSwiped: _handleSwipe,
+                  onHover: (isHovered) => _setInteraction(isHovered: isHovered),
+                  onPress: (isPressed) => _setInteraction(isPressed: isPressed),
+                  child: _ToastContent(
+                    details: details,
+                    theme: _resolveTheme(context),
+                    handle: widget.handle,
+                    onTap: () => widget.onDismiss(ToastDismissReason.tap),
+                    countdown: _showsCountdown ? _countdown : null,
+                  ),
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildResponsiveToast(double scale) {
-    final isPositioned = widget.details.position.isCenter ||
-        widget.details.position == ToastPosition.topLeft ||
-        widget.details.position == ToastPosition.topRight ||
-        widget.details.position == ToastPosition.bottomLeft ||
-        widget.details.position == ToastPosition.bottomRight;
-    final maxWidth = widget.details.maxWidth ??
-        (widget.details.style == ToastStyle.minimal || isPositioned
-            ? 420.0
-            : null);
-    Widget child = _AnimatedToast(
-      id: widget.details.id,
-      fade: _fade,
-      slide: _slide,
-      scale: scale,
-      position: widget.details.position,
-      onDismissed: dismiss,
-      onPauseTimer: pauseTimer,
-      onResumeTimer: resumeTimer,
-      progress: _progressController,
-      child: _ToastContent(
-        details: widget.details,
-        onTap: dismiss,
-        progress: _progressController,
-      ),
-    );
-
-    if (maxWidth != null) {
-      child = ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: maxWidth),
-        child: child,
-      );
-    }
-
-    if (widget.details.widthFactor != null) {
-      child = FractionallySizedBox(
-        widthFactor: widget.details.widthFactor,
-        alignment: _fractionalAlignment,
-        child: child,
-      );
-    } else if (widget.details.horizontalAlignment ==
-            ToastHorizontalAlignment.stretch &&
-        maxWidth == null) {
-      child = SizedBox(width: double.infinity, child: child);
-    }
-
-    return child;
+  ToastifyThemeData _resolveTheme(BuildContext context) {
+    final appTheme = Theme.of(context).extension<ToastifyThemeData>() ??
+        const ToastifyThemeData();
+    return appTheme.merge(widget.details.theme);
   }
-
-  Alignment get _fractionalAlignment => switch (widget.details.position) {
-        ToastPosition.topLeft ||
-        ToastPosition.bottomLeft =>
-          Alignment.centerLeft,
-        ToastPosition.topRight ||
-        ToastPosition.bottomRight =>
-          Alignment.centerRight,
-        ToastPosition.center => Alignment.center,
-        _ => switch (widget.details.horizontalAlignment) {
-            ToastHorizontalAlignment.start => Alignment.centerLeft,
-            ToastHorizontalAlignment.end => Alignment.centerRight,
-            _ => Alignment.center,
-          },
-      };
 }
 
 class _AnimatedToast extends StatelessWidget {
@@ -206,10 +213,9 @@ class _AnimatedToast extends StatelessWidget {
   final Animation<Offset> slide;
   final double scale;
   final ToastPosition position;
-  final VoidCallback onDismissed;
-  final VoidCallback onPauseTimer;
-  final VoidCallback onResumeTimer;
-  final Animation<double>? progress;
+  final VoidCallback onSwiped;
+  final ValueChanged<bool> onHover;
+  final ValueChanged<bool> onPress;
   final Widget child;
 
   const _AnimatedToast({
@@ -218,35 +224,34 @@ class _AnimatedToast extends StatelessWidget {
     required this.slide,
     required this.scale,
     required this.position,
-    required this.onDismissed,
-    required this.onPauseTimer,
-    required this.onResumeTimer,
-    required this.progress,
+    required this.onSwiped,
+    required this.onHover,
+    required this.onPress,
     required this.child,
   });
 
   @override
   Widget build(BuildContext context) => MouseRegion(
-        onEnter: (_) => onPauseTimer(),
-        onExit: (_) => onResumeTimer(),
+        onEnter: (_) => onHover(true),
+        onExit: (_) => onHover(false),
         child: GestureDetector(
-          onLongPressStart: (_) => onPauseTimer(),
-          onLongPressEnd: (_) => onResumeTimer(),
+          onLongPressStart: (_) => onPress(true),
+          onLongPressEnd: (_) => onPress(false),
+          onLongPressCancel: () => onPress(false),
           child: FadeTransition(
             opacity: fade,
             child: SlideTransition(
               position: slide,
               child: Transform.scale(
                 scale: scale,
-                alignment: position.isCenter
-                    ? Alignment.center
-                    : position.isTop
-                        ? Alignment.topCenter
-                        : Alignment.bottomCenter,
+                alignment: switch (position) {
+                  ToastPosition.center => Alignment.center,
+                  _ when position.isTop => Alignment.topCenter,
+                  _ => Alignment.bottomCenter,
+                },
                 child: Dismissible(
                   key: ValueKey(id),
-                  direction: DismissDirection.horizontal,
-                  onDismissed: (_) => onDismissed(),
+                  onDismissed: (_) => onSwiped(),
                   child: child,
                 ),
               ),
@@ -256,269 +261,310 @@ class _AnimatedToast extends StatelessWidget {
       );
 }
 
-class _ToastLayoutResolver {
-  final BuildContext context;
-  final ToastDetails details;
-  final int stackIndex;
+/// Placement of a toast inside the overlay for its position and stack depth.
+class _ToastLayout {
+  final double? top;
+  final double? bottom;
+  final EdgeInsets padding;
+  final Alignment alignment;
+  final double maxWidth;
+  final double scale;
 
-  const _ToastLayoutResolver({
-    required this.context,
-    required this.details,
-    required this.stackIndex,
+  const _ToastLayout({
+    required this.top,
+    required this.bottom,
+    required this.padding,
+    required this.alignment,
+    required this.maxWidth,
+    required this.scale,
   });
 
-  _ToastLayoutSpec resolve() {
-    final mediaQuery = MediaQuery.of(context);
-    final safeTop = mediaQuery.viewPadding.top;
-    final safeBottom = mediaQuery.viewPadding.bottom;
-    final isTop = details.position.isTop;
-    final isBottom = details.position.isBottom;
-    final isCenter = details.position.isCenter;
-    final isBanner = details.style == ToastStyle.banner;
-    final stackOffset = stackIndex * (isBanner ? 20.0 : 16.0);
+  factory _ToastLayout.resolve(
+    BuildContext context,
+    ToastDetails details,
+    int stackIndex,
+  ) {
+    final ToastDetails(
+      :position,
+      :style,
+      :horizontalAlignment,
+      :widthFactor,
+    ) = details;
+    final safeArea = MediaQuery.viewPaddingOf(context);
 
-    final outerPadding = EdgeInsets.only(
-      left: 16,
-      right: 16,
-      top: isCenter
-          ? 16
-          : isTop
-              ? (isBanner ? stackOffset : safeTop + 16 + stackOffset)
-              : 0,
-      bottom: isCenter
-          ? 16
-          : isBottom
-              ? (isBanner ? stackOffset : safeBottom + 16 + stackOffset)
-              : 0,
-    );
+    // Banners touch the screen edge and pad their own content instead.
+    double edgeInset(double safeInset) => style == ToastStyle.banner
+        ? stackIndex * 20.0
+        : safeInset + 16 + stackIndex * 16.0;
 
-    return _ToastLayoutSpec(
-      top: isTop || isCenter ? 0 : null,
-      bottom: isBottom || isCenter ? 0 : null,
-      outerPadding: outerPadding,
-      alignment: switch (details.position) {
+    // An explicit width factor is a deliberate choice, so it isn't capped.
+    final isCompact = widthFactor == null &&
+        (style == ToastStyle.minimal || position.isCenter || position.isCorner);
+
+    return _ToastLayout(
+      top: position.isBottom ? null : 0,
+      bottom: position.isTop ? null : 0,
+      padding: position.isCenter
+          ? const EdgeInsets.all(16)
+          : EdgeInsets.only(
+              left: 16,
+              right: 16,
+              top: position.isTop ? edgeInset(safeArea.top) : 0,
+              bottom: position.isBottom ? edgeInset(safeArea.bottom) : 0,
+            ),
+      alignment: switch (position) {
         ToastPosition.topLeft => Alignment.topLeft,
         ToastPosition.topRight => Alignment.topRight,
         ToastPosition.bottomLeft => Alignment.bottomLeft,
         ToastPosition.bottomRight => Alignment.bottomRight,
         ToastPosition.center => Alignment.center,
-        _ => switch (details.horizontalAlignment) {
+        ToastPosition.top || ToastPosition.bottom => switch (
+              horizontalAlignment) {
             ToastHorizontalAlignment.start => Alignment.topLeft,
-            ToastHorizontalAlignment.center => Alignment.topCenter,
             ToastHorizontalAlignment.end => Alignment.topRight,
-            ToastHorizontalAlignment.stretch => Alignment.topCenter,
+            ToastHorizontalAlignment.center ||
+            ToastHorizontalAlignment.stretch =>
+              Alignment.topCenter,
           },
       },
-      scale: switch (stackIndex) {
-        0 => 1.0,
-        1 => 0.95,
-        _ => 0.90,
-      },
+      maxWidth:
+          details.maxWidth ?? (isCompact ? _compactMaxWidth : double.infinity),
+      scale: 1 - stackIndex * 0.05,
     );
   }
-}
-
-class _ToastLayoutSpec {
-  final double? top;
-  final double? bottom;
-  final EdgeInsets outerPadding;
-  final Alignment alignment;
-  final double scale;
-
-  const _ToastLayoutSpec({
-    required this.top,
-    required this.bottom,
-    required this.outerPadding,
-    required this.alignment,
-    required this.scale,
-  });
 }
 
 class _ToastContent extends StatelessWidget {
   final ToastDetails details;
-  final VoidCallback? onTap;
-  final Animation<double>? progress;
+  final ToastifyThemeData theme;
+  final ToastHandle handle;
+  final VoidCallback onTap;
+  final Animation<double>? countdown;
 
-  const _ToastContent({required this.details, this.progress, this.onTap});
+  const _ToastContent({
+    required this.details,
+    required this.theme,
+    required this.handle,
+    required this.onTap,
+    this.countdown,
+  });
 
-  Color _bgColor() =>
-      details.theme?.accentFor(details.type) ??
-      switch (details.type) {
-        ToastType.error => Colors.redAccent,
-        ToastType.warning => Colors.orangeAccent,
-        ToastType.success => Colors.green,
-        _ => Colors.blueAccent,
-      };
+  bool get _isMinimal => details.style == ToastStyle.minimal;
 
-  Widget _icon(Color color) => switch (details.type) {
-        ToastType.error => Icon(Icons.error_outline, color: color),
-        ToastType.warning => Icon(
-            Icons.warning_amber_outlined,
-            color: color,
-          ),
-        ToastType.success => Icon(
-            Icons.check_circle_outline,
-            color: color,
-          ),
-        _ => Icon(Icons.info_outline, color: color),
-      };
+  bool get _isBanner => details.style == ToastStyle.banner;
+
+  Color get _accentColor => theme.accentFor(details.type);
 
   @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final accentColor = _bgColor();
-    final isMinimal = details.style == ToastStyle.minimal;
-    final backgroundColor = details.backgroundColor ??
-        (isMinimal
-            ? details.theme?.surfaceColor ?? colorScheme.surface
-            : accentColor);
-    final foregroundColor = details.theme?.foregroundColor ??
-        (isMinimal
-            ? (details.backgroundColor == null
-                ? colorScheme.onSurface
-                : ThemeData.estimateBrightnessForColor(backgroundColor) ==
-                        Brightness.dark
-                    ? Colors.white
-                    : Colors.black)
-            : Colors.white);
-    final isBanner = details.style == ToastStyle.banner;
-    final isTop = details.position.isTop;
-    final safeTop = MediaQuery.of(context).viewPadding.top;
-    final safeBottom = MediaQuery.of(context).viewPadding.bottom;
+  Widget build(BuildContext context) => Semantics(
+        container: true,
+        liveRegion: details.announceToScreenReader,
+        label: details.semanticLabel,
+        child: Material(
+          color: Colors.transparent,
+          child: details.builder?.call(context, details, handle) ??
+              _buildCard(context),
+        ),
+      );
 
-    return Semantics(
-      container: true,
-      liveRegion: details.announceToScreenReader,
-      label: details.semanticLabel,
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: onTap,
-          child: Container(
-            width: double.infinity,
-            constraints: isBanner
-                ? const BoxConstraints(
-                    minHeight: 120, minWidth: double.infinity)
-                : const BoxConstraints(minHeight: 60),
-            padding: isMinimal
-                ? const EdgeInsets.symmetric(horizontal: 16, vertical: 14)
-                : EdgeInsets.only(
-                    left: 24,
-                    right: 24,
-                    top: isBanner && isTop ? safeTop + 28 : 24,
-                    bottom: isBanner && !isTop ? safeBottom + 28 : 24,
-                  ),
-            decoration: BoxDecoration(
-              color: backgroundColor,
-              border: details.borderColor != null
-                  ? Border.all(color: details.borderColor!)
-                  : isMinimal
-                      ? Border.all(color: colorScheme.outlineVariant)
-                      : null,
-              borderRadius: details.theme?.borderRadius ??
-                  (isMinimal
-                      ? BorderRadius.circular(18)
-                      : isBanner
-                          ? (isTop
-                              ? const BorderRadius.only(
-                                  bottomLeft: Radius.circular(28),
-                                  bottomRight: Radius.circular(28),
-                                )
-                              : const BorderRadius.only(
-                                  topLeft: Radius.circular(28),
-                                  topRight: Radius.circular(28),
-                                ))
-                          : BorderRadius.circular(14)),
-              boxShadow: details.boxShadow ??
-                  details.theme?.boxShadow ??
-                  [
-                    BoxShadow(
-                      color: Colors.black
-                          .withValues(alpha: isMinimal ? 0.12 : 0.32),
-                      blurRadius: isMinimal ? 18 : 20,
-                      offset: Offset(0, isMinimal ? 6 : 8),
-                    ),
-                  ],
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
+  Widget _buildCard(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final foregroundColor = _foregroundColor(colorScheme);
+    final action = details.action;
+    final progressBar = _buildProgressBar();
+
+    return InkWell(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: _restyleDuration,
+        constraints: BoxConstraints(minHeight: _isBanner ? 120 : 60),
+        padding: _padding(MediaQuery.viewPaddingOf(context)),
+        decoration: _decoration(colorScheme),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
               children: [
-                Row(
-                  children: [
-                    Padding(
-                      padding: EdgeInsets.only(right: isMinimal ? 12 : 14),
-                      child: details.leading ??
-                          (isMinimal
-                              ? DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    color: accentColor.withValues(alpha: 0.12),
-                                    shape: BoxShape.circle,
-                                  ),
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(8),
-                                    child: _icon(accentColor),
-                                  ),
-                                )
-                              : _icon(foregroundColor)),
-                    ),
-                    Expanded(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          if (details.title != null)
-                            Text(
-                              details.title!,
-                              style: details.titleTextStyle ??
-                                  context.defaultTitleStyle.copyWith(
-                                    color: foregroundColor,
-                                    fontSize: isMinimal ? 15 : 17,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          if (details.title != null) const SizedBox(height: 6),
-                          Text(
-                            details.message,
-                            style: details.messageTextStyle ??
-                                context.defaultMessageStyle.copyWith(
-                                  color: foregroundColor,
-                                  fontSize: isMinimal ? 14 : 15,
-                                ),
-                            maxLines: 4,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (details.action != null)
-                      Padding(
-                        padding: const EdgeInsets.only(left: 16),
-                        child: details.action!,
-                      ),
-                  ],
+                Padding(
+                  padding:
+                      EdgeInsetsDirectional.only(end: _isMinimal ? 12 : 14),
+                  child: details.leading ?? _buildLeading(foregroundColor),
                 ),
-                if (details.showProgressBar && progress != null) ...[
-                  const SizedBox(height: 12),
-                  AnimatedBuilder(
-                    animation: progress!,
-                    builder: (context, _) => LinearProgressIndicator(
-                      value: 1 - progress!.value,
-                      minHeight: 3,
-                      backgroundColor: (isMinimal ? accentColor : Colors.white)
-                          .withValues(alpha: 0.28),
-                      valueColor: AlwaysStoppedAnimation<Color>(
-                        isMinimal ? accentColor : Colors.white,
-                      ),
-                    ),
+                Expanded(child: _buildText(context, foregroundColor)),
+                if (action != null)
+                  Padding(
+                    padding: const EdgeInsetsDirectional.only(start: 16),
+                    child: action,
                   ),
-                ],
               ],
             ),
-          ),
+            if (progressBar != null) ...[
+              const SizedBox(height: 12),
+              progressBar,
+            ],
+          ],
         ),
       ),
     );
   }
+
+  Widget _buildLeading(Color foregroundColor) {
+    if (!_isMinimal) return _buildTypeIcon(foregroundColor);
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: _accentColor.withValues(alpha: 0.12),
+        shape: BoxShape.circle,
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(8),
+        child: _buildTypeIcon(_accentColor),
+      ),
+    );
+  }
+
+  Widget _buildTypeIcon(Color color) => switch (details.type) {
+        ToastType.info => Icon(Icons.info_outline, color: color),
+        ToastType.success => Icon(Icons.check_circle_outline, color: color),
+        ToastType.warning => Icon(Icons.warning_amber_outlined, color: color),
+        ToastType.error => Icon(Icons.error_outline, color: color),
+        ToastType.loading => SizedBox.square(
+            dimension: 24,
+            child: Padding(
+              padding: const EdgeInsets.all(3),
+              child: CircularProgressIndicator(strokeWidth: 2.5, color: color),
+            ),
+          ),
+      };
+
+  Widget _buildText(BuildContext context, Color foregroundColor) {
+    final title = details.title;
+
+    return ExcludeSemantics(
+      // A custom label replaces the visible text instead of being read with it.
+      excluding: details.semanticLabel != null,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (title != null) ...[
+            Text(
+              title,
+              style: details.titleTextStyle ??
+                  context.defaultTitleStyle.copyWith(
+                    color: foregroundColor,
+                    fontSize: _isMinimal ? 15 : 17,
+                  ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            const SizedBox(height: 6),
+          ],
+          Text(
+            details.message,
+            style: details.messageTextStyle ??
+                context.defaultMessageStyle.copyWith(
+                  color: foregroundColor,
+                  fontSize: _isMinimal ? 14 : 15,
+                ),
+            maxLines: 4,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// The progress of a loading toast, or the time left for any other type.
+  Widget? _buildProgressBar() {
+    final progress = details.progress;
+    if (details.type == ToastType.loading && progress != null) {
+      return _buildBar(progress);
+    }
+
+    final countdown = this.countdown;
+    if (countdown == null) return null;
+
+    return AnimatedBuilder(
+      animation: countdown,
+      builder: (context, _) => _buildBar(1 - countdown.value),
+    );
+  }
+
+  Widget _buildBar(double value) {
+    final color = _isMinimal ? _accentColor : Colors.white;
+
+    return LinearProgressIndicator(
+      value: value,
+      minHeight: 3,
+      color: color,
+      backgroundColor: color.withValues(alpha: 0.28),
+    );
+  }
+
+  Color _foregroundColor(ColorScheme colorScheme) {
+    final themeColor = theme.foregroundColor;
+    if (themeColor != null) return themeColor;
+    if (!_isMinimal) return Colors.white;
+
+    final backgroundColor = details.backgroundColor;
+    if (backgroundColor == null) return colorScheme.onSurface;
+
+    return switch (ThemeData.estimateBrightnessForColor(backgroundColor)) {
+      Brightness.dark => Colors.white,
+      Brightness.light => Colors.black,
+    };
+  }
+
+  EdgeInsets _padding(EdgeInsets safeArea) {
+    if (_isMinimal) {
+      return const EdgeInsets.symmetric(horizontal: 16, vertical: 14);
+    }
+    if (!_isBanner) return const EdgeInsets.all(24);
+
+    final isTop = details.position.isTop;
+    return EdgeInsets.only(
+      left: 24,
+      right: 24,
+      top: isTop ? safeArea.top + 28 : 24,
+      bottom: isTop ? 24 : safeArea.bottom + 28,
+    );
+  }
+
+  BoxDecoration _decoration(ColorScheme colorScheme) {
+    final borderColor =
+        details.borderColor ?? (_isMinimal ? colorScheme.outlineVariant : null);
+
+    return BoxDecoration(
+      color: details.backgroundColor ??
+          (_isMinimal
+              ? theme.surfaceColor ?? colorScheme.surface
+              : _accentColor),
+      border: borderColor == null ? null : Border.all(color: borderColor),
+      borderRadius: theme.borderRadius ?? _defaultBorderRadius,
+      boxShadow: details.boxShadow ?? theme.boxShadow ?? [_defaultShadow],
+    );
+  }
+
+  BorderRadius get _defaultBorderRadius {
+    if (_isMinimal) return BorderRadius.circular(18);
+    if (!_isBanner) return BorderRadius.circular(14);
+
+    const corner = Radius.circular(28);
+    return details.position.isTop
+        ? const BorderRadius.vertical(bottom: corner)
+        : const BorderRadius.vertical(top: corner);
+  }
+
+  BoxShadow get _defaultShadow => _isMinimal
+      ? BoxShadow(
+          color: Colors.black.withValues(alpha: 0.12),
+          blurRadius: 18,
+          offset: const Offset(0, 6),
+        )
+      : BoxShadow(
+          color: Colors.black.withValues(alpha: 0.32),
+          blurRadius: 20,
+          offset: const Offset(0, 8),
+        );
 }

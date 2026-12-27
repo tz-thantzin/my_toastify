@@ -5,6 +5,7 @@ import 'examples/basic_examples.dart';
 import 'examples/customization_examples.dart';
 import 'examples/demo_catalog.dart';
 import 'examples/layout_examples.dart';
+import 'examples/live_toast_examples.dart';
 import 'examples/queue_examples.dart';
 
 void main() => runApp(const ToastifyDemoApp());
@@ -37,12 +38,7 @@ class _ToastifyDemoAppState extends State<ToastifyDemoApp> {
         ),
         home: ToastDemoPage(
           controller: _toastController,
-          autoRunQueue: Uri.base.queryParameters['demo'] == 'queue' ||
-              Uri.base.queryParameters['demo'] == 'features',
-          autoRunFeatures: Uri.base.queryParameters['demo'] == 'features' ||
-              Uri.base.queryParameters['demo']?.startsWith('feature-') == true,
-          featureStep:
-              Uri.base.queryParameters['demo']?.replaceFirst('feature-', ''),
+          launchDemo: Uri.base.queryParameters['demo'],
         ),
       );
 }
@@ -50,44 +46,48 @@ class _ToastifyDemoAppState extends State<ToastifyDemoApp> {
 class ToastDemoPage extends StatefulWidget {
   const ToastDemoPage({
     required this.controller,
-    required this.autoRunQueue,
-    required this.autoRunFeatures,
-    this.featureStep,
+    this.launchDemo,
     super.key,
   });
 
   final ToastifyController controller;
-  final bool autoRunQueue;
-  final bool autoRunFeatures;
-  final String? featureStep;
+
+  /// Demo to run on startup: `queue`, `features`, or `feature-<name>`.
+  final String? launchDemo;
 
   @override
   State<ToastDemoPage> createState() => _ToastDemoPageState();
 }
 
 class _ToastDemoPageState extends State<ToastDemoPage> {
+  static const _featurePrefix = 'feature-';
+
   @override
   void initState() {
     super.initState();
-    if (widget.autoRunFeatures) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          showV2FeaturePreview(
-            widget.controller,
-            feature: widget.featureStep,
-          );
-        }
-      });
-    } else if (widget.autoRunQueue) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) showQueuedUploadUpdates(widget.controller);
-      });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _runLaunchDemo();
+    });
+  }
+
+  void _runLaunchDemo() {
+    switch (widget.launchDemo) {
+      case 'queue':
+        showQueuedUploadUpdates(widget.controller);
+      case 'features':
+        showV2FeaturePreview(widget.controller);
+      case final demo? when demo.startsWith(_featurePrefix):
+        showV2FeaturePreview(
+          widget.controller,
+          feature: demo.substring(_featurePrefix.length),
+        );
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final sections = <DemoSection>[
+      ...buildLiveToastDemoSections(widget.controller),
       ...buildQueueDemoSections(widget.controller),
       ...buildV2FeatureDemoSections(widget.controller),
       ...buildBasicDemoSections(),
@@ -139,12 +139,11 @@ class _DemoSectionCard extends StatelessWidget {
             const SizedBox(height: 8),
             Text(section.description, style: theme.textTheme.bodyMedium),
             const SizedBox(height: 16),
-            ...section.examples.map(
-              (example) => Padding(
+            for (final example in section.examples)
+              Padding(
                 padding: const EdgeInsets.only(bottom: 12),
                 child: _DemoExampleTile(example: example),
               ),
-            ),
           ],
         ),
       ),
@@ -166,42 +165,37 @@ class _DemoExampleTile extends StatelessWidget {
       borderRadius: BorderRadius.circular(16),
       child: Padding(
         padding: const EdgeInsets.all(16),
-        child: Column(
+        child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(example.title, style: theme.textTheme.titleMedium),
-                      const SizedBox(height: 6),
-                      Text(
-                        example.description,
-                        style: theme.textTheme.bodyMedium,
-                      ),
-                      if (example.note != null) ...[
-                        const SizedBox(height: 8),
-                        Text(
-                          example.note!,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.primary,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ],
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(example.title, style: theme.textTheme.titleMedium),
+                  const SizedBox(height: 6),
+                  Text(
+                    example.description,
+                    style: theme.textTheme.bodyMedium,
                   ),
-                ),
-                const SizedBox(width: 16),
-                FilledButton.icon(
-                  onPressed: () => example.onRun(context),
-                  icon: const Icon(Icons.play_arrow_rounded),
-                  label: const Text('Run'),
-                ),
-              ],
+                  if (example.note != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      example.note!,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(width: 16),
+            FilledButton.icon(
+              onPressed: () => example.onRun(context),
+              icon: const Icon(Icons.play_arrow_rounded),
+              label: const Text('Run'),
             ),
           ],
         ),
