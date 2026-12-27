@@ -5,6 +5,7 @@ import 'examples/basic_examples.dart';
 import 'examples/customization_examples.dart';
 import 'examples/demo_catalog.dart';
 import 'examples/layout_examples.dart';
+import 'examples/live_toast_examples.dart';
 import 'examples/queue_examples.dart';
 
 void main() => runApp(const ToastifyDemoApp());
@@ -86,6 +87,7 @@ class _ToastDemoPageState extends State<ToastDemoPage> {
   @override
   Widget build(BuildContext context) {
     final sections = <DemoSection>[
+      ...buildLiveToastDemoSections(widget.controller),
       ...buildQueueDemoSections(widget.controller),
       ...buildV2FeatureDemoSections(widget.controller),
       ...buildBasicDemoSections(),

@@ -1,10 +1,13 @@
 part of '../toastify.dart';
 
-/// Exception thrown by Toastify when invalid parameters are supplied.
+/// Exception thrown by Toastify when a toast can't be shown or updated.
 ///
 /// Currently thrown when:
 /// - The [BuildContext] is not mounted
-/// - The message is empty, whitespace-only, or shorter than 5 characters
+/// - No mounted [ToastifyHost] uses the [ToastifyController]
+/// - The controller already has a toast with the same id
+/// - The message is empty or whitespace-only
+/// - `widthFactor` or `maxWidth` is out of range
 class ToastifyException implements Exception {
   /// The error message describing what went wrong.
   final String message;

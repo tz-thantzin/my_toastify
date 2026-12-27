@@ -2,15 +2,17 @@ part of '../toastify.dart';
 
 /// Shared visual tokens for toast notifications.
 ///
-/// Pass one instance to multiple calls or set it on [ToastifyController] to
-/// apply consistent type colors, surface colors, corners, and shadows.
-class ToastifyThemeData {
+/// Add it to [ThemeData.extensions] to style every toast in the app, with
+/// separate values for light and dark themes. Set it on a [ToastifyController],
+/// or pass it to a single toast, to override individual values of the app theme.
+class ToastifyThemeData extends ThemeExtension<ToastifyThemeData> {
   /// Creates reusable toast styling.
   const ToastifyThemeData({
     this.infoColor,
     this.successColor,
     this.warningColor,
     this.errorColor,
+    this.loadingColor,
     this.surfaceColor,
     this.foregroundColor,
     this.borderRadius,
@@ -28,6 +30,9 @@ class ToastifyThemeData {
 
   /// Accent for error notifications.
   final Color? errorColor;
+
+  /// Accent for loading notifications.
+  final Color? loadingColor;
 
   /// Surface used by minimal style notifications.
   final Color? surfaceColor;
@@ -47,8 +52,74 @@ class ToastifyThemeData {
         ToastType.success => successColor ?? Colors.green,
         ToastType.warning => warningColor ?? Colors.orangeAccent,
         ToastType.error => errorColor ?? Colors.redAccent,
+        ToastType.loading => loadingColor ?? Colors.blueGrey,
       };
+
+  /// Returns this theme with the values set in [other] taking precedence.
+  ToastifyThemeData merge(ToastifyThemeData? other) => copyWith(
+        infoColor: other?.infoColor,
+        successColor: other?.successColor,
+        warningColor: other?.warningColor,
+        errorColor: other?.errorColor,
+        loadingColor: other?.loadingColor,
+        surfaceColor: other?.surfaceColor,
+        foregroundColor: other?.foregroundColor,
+        borderRadius: other?.borderRadius,
+        boxShadow: other?.boxShadow,
+      );
+
+  @override
+  ToastifyThemeData copyWith({
+    Color? infoColor,
+    Color? successColor,
+    Color? warningColor,
+    Color? errorColor,
+    Color? loadingColor,
+    Color? surfaceColor,
+    Color? foregroundColor,
+    BorderRadiusGeometry? borderRadius,
+    List<BoxShadow>? boxShadow,
+  }) =>
+      ToastifyThemeData(
+        infoColor: infoColor ?? this.infoColor,
+        successColor: successColor ?? this.successColor,
+        warningColor: warningColor ?? this.warningColor,
+        errorColor: errorColor ?? this.errorColor,
+        loadingColor: loadingColor ?? this.loadingColor,
+        surfaceColor: surfaceColor ?? this.surfaceColor,
+        foregroundColor: foregroundColor ?? this.foregroundColor,
+        borderRadius: borderRadius ?? this.borderRadius,
+        boxShadow: boxShadow ?? this.boxShadow,
+      );
+
+  @override
+  ToastifyThemeData lerp(covariant ToastifyThemeData? other, double t) {
+    if (other == null) return this;
+
+    return ToastifyThemeData(
+      infoColor: Color.lerp(infoColor, other.infoColor, t),
+      successColor: Color.lerp(successColor, other.successColor, t),
+      warningColor: Color.lerp(warningColor, other.warningColor, t),
+      errorColor: Color.lerp(errorColor, other.errorColor, t),
+      loadingColor: Color.lerp(loadingColor, other.loadingColor, t),
+      surfaceColor: Color.lerp(surfaceColor, other.surfaceColor, t),
+      foregroundColor: Color.lerp(foregroundColor, other.foregroundColor, t),
+      borderRadius:
+          BorderRadiusGeometry.lerp(borderRadius, other.borderRadius, t),
+      boxShadow: BoxShadow.lerpList(boxShadow, other.boxShadow, t),
+    );
+  }
 }
+
+/// Builds the body of a custom toast.
+///
+/// Queueing, stacking, timing, animation, and swiping still work as usual, but
+/// tapping only dismisses the toast if the builder calls [ToastHandle.dismiss].
+typedef ToastBuilder = Widget Function(
+  BuildContext context,
+  ToastDetails toast,
+  ToastHandle handle,
+);
 
 /// All configuration data for a single toast instance.
 class ToastDetails {
@@ -64,7 +135,7 @@ class ToastDetails {
   /// Visual style of the toast – determines layout and stacking behaviour.
   final ToastStyle style;
 
-  /// Position on the screen (top or bottom).
+  /// Position on the screen.
   final ToastPosition position;
 
   /// Semantic type – controls default background color and leading icon.
@@ -128,17 +199,36 @@ class ToastDetails {
   /// Curve used when the toast is dismissed.
   final Curve dismissCurve;
 
-  /// Callback invoked after the toast has been fully removed.
+  /// Called after the toast has timed out, been tapped or swiped away, or been
+  /// replaced by one with the same [deduplicationKey].
+  ///
+  /// Not called when the app dismisses the toast, or when a
+  /// [ToastifyController] replaces it. Use [onDismissWithReason] for those.
   final VoidCallback? onDismiss;
 
+  /// Called with the reason after the toast has left the screen, whatever the
+  /// reason was.
+  ///
+  /// Not called for queued toasts that were never shown, or when the overlay
+  /// holding the toast is torn down.
+  final ValueChanged<ToastDismissReason>? onDismissWithReason;
+
   /// Whether the toast should disappear automatically after [duration].
+  ///
+  /// Has no effect on [ToastType.loading], which never times out.
   final bool isAutoDismissible;
 
   /// Whether to show a countdown bar while the toast is visible.
   final bool showProgressBar;
 
+  /// Completed fraction of a [ToastType.loading] toast, from `0` to `1`.
+  final double? progress;
+
   /// Whether hover and long-press pause the auto-dismiss countdown.
   final bool pauseOnInteraction;
+
+  /// Draws the toast body in place of the built-in design.
+  final ToastBuilder? builder;
 
   /// Creates a new [ToastDetails] configuration object.
   const ToastDetails({
@@ -167,17 +257,64 @@ class ToastDetails {
     this.appearCurve = Curves.easeOutBack,
     this.dismissCurve = Curves.easeInBack,
     this.onDismiss,
+    this.onDismissWithReason,
     this.isAutoDismissible = true,
     this.showProgressBar = false,
+    this.progress,
     this.pauseOnInteraction = true,
+    this.builder,
   });
+
+  bool get _timesOut => isAutoDismissible && type != ToastType.loading;
+
+  ToastDetails _copyWith({
+    String? title,
+    String? message,
+    ToastType? type,
+    double? progress,
+    Widget? leading,
+    Widget? action,
+    String? semanticLabel,
+    Duration? duration,
+  }) =>
+      ToastDetails(
+        id: id,
+        message: message ?? this.message,
+        title: title ?? this.title,
+        type: type ?? this.type,
+        deduplicationKey: deduplicationKey,
+        theme: theme,
+        semanticLabel: semanticLabel ?? this.semanticLabel,
+        announceToScreenReader: announceToScreenReader,
+        position: position,
+        style: style,
+        titleTextStyle: titleTextStyle,
+        messageTextStyle: messageTextStyle,
+        leading: leading ?? this.leading,
+        action: action ?? this.action,
+        backgroundColor: backgroundColor,
+        borderColor: borderColor,
+        boxShadow: boxShadow,
+        widthFactor: widthFactor,
+        maxWidth: maxWidth,
+        horizontalAlignment: horizontalAlignment,
+        duration: duration ?? this.duration,
+        animationDuration: animationDuration,
+        appearCurve: appearCurve,
+        dismissCurve: dismissCurve,
+        onDismiss: onDismiss,
+        onDismissWithReason: onDismissWithReason,
+        isAutoDismissible: isAutoDismissible,
+        showProgressBar: showProgressBar,
+        progress: progress ?? this.progress,
+        pauseOnInteraction: pauseOnInteraction,
+        builder: builder,
+      );
 
   /// Throws a [ToastifyException] if the message or sizing can't be displayed.
   void _validate() {
-    if (message.trim().isEmpty || message.length < 5) {
-      throw const ToastifyException(
-        'Message must be at least 5 characters and not empty.',
-      );
+    if (message.trim().isEmpty) {
+      throw const ToastifyException('Message must not be empty.');
     }
 
     final widthFactor = this.widthFactor;
@@ -194,43 +331,42 @@ class ToastDetails {
   }
 }
 
-/// A toast that has been inserted into an overlay, with its dismiss countdown.
-class _ToastQueueEntry {
-  _ToastQueueEntry({
-    required this.details,
-    required this.onTimeout,
-    this.onRemoved,
-  }) : _remaining = details.duration;
+/// A toast from the moment it is requested until it has left the screen.
+class _ToastEntry {
+  _ToastEntry(this.details);
 
-  final ToastDetails details;
-  final VoidCallback onTimeout;
-  final VoidCallback? onRemoved;
-  late final OverlayEntry overlayEntry;
+  late final ToastHandle handle = ToastHandle._(this);
+  ToastDetails details;
 
-  final Stopwatch _stopwatch = Stopwatch();
-  Duration _remaining;
-  Timer? _timer;
+  /// `null` while the toast is waiting in a controller's queue.
+  OverlayEntry? overlayEntry;
 
-  /// Starts the countdown, or resumes it with the time left after a pause.
-  void startTimer() {
-    if (!details.isAutoDismissible || _timer != null) return;
+  /// Tells the controller that owns the toast, if any, that its slot is free.
+  VoidCallback? onRemoved;
 
-    _stopwatch
-      ..reset()
-      ..start();
-    _timer = Timer(_remaining, onTimeout);
+  /// Whether the toast is visible or queued. Turns `false` for good as soon as
+  /// the toast is dismissed, even though it may still be animating out.
+  bool isActive = true;
+  ToastDismissReason? dismissReason;
+
+  void notifyDismissed() {
+    final reason = dismissReason!;
+    final isSilent = switch (reason) {
+      ToastDismissReason.programmatic => true,
+      ToastDismissReason.replaced => onRemoved != null,
+      _ => false,
+    };
+    if (!isSilent) details.onDismiss?.call();
+    details.onDismissWithReason?.call(reason);
   }
+}
 
-  void pauseTimer() {
-    if (_timer == null) return;
+extension on Iterable<_ToastEntry> {
+  _ToastEntry? withId(String id) =>
+      where((toast) => toast.details.id == id).firstOrNull;
 
-    cancelTimer();
-    _stopwatch.stop();
-    _remaining -= _stopwatch.elapsed;
-  }
-
-  void cancelTimer() {
-    _timer?.cancel();
-    _timer = null;
-  }
+  /// The toast that a new one with [key] replaces, if any.
+  _ToastEntry? withDeduplicationKey(String? key) => key == null
+      ? null
+      : where((toast) => toast.details.deduplicationKey == key).firstOrNull;
 }

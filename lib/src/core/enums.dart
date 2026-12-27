@@ -13,15 +13,32 @@ enum ToastType {
 
   /// Error or failure (red).
   error,
+
+  /// Work in progress (blue grey), shown with a spinner.
+  ///
+  /// Loading toasts never time out. Give them another type with
+  /// [ToastHandle.update] once the work is done.
+  loading,
 }
 
-extension on ToastType {
-  IconData get icon => switch (this) {
-        ToastType.info => Icons.info_outline,
-        ToastType.success => Icons.check_circle_outline,
-        ToastType.warning => Icons.warning_amber_outlined,
-        ToastType.error => Icons.error_outline,
-      };
+/// Why a toast was dismissed.
+enum ToastDismissReason {
+  /// Its display duration ran out.
+  timeout,
+
+  /// The user tapped it.
+  tap,
+
+  /// The user swiped it away.
+  swipe,
+
+  /// A newer toast took its place, either through a shared deduplication key or
+  /// [ToastQueuePolicy.replaceOldest].
+  replaced,
+
+  /// The app dismissed it through a [ToastHandle], [Toastify], or a
+  /// [ToastifyController].
+  programmatic,
 }
 
 /// Where the toast should appear on the screen.
@@ -78,17 +95,15 @@ enum ToastStyle {
   banner,
 
   /// Compact card using the current theme with a color accent for the type.
-  minimal,
+  minimal;
 
-  /// @Deprecated: Use [snackBar] instead.
-  /// Kept for backward compatibility only.
+  /// Former name of [snackBar].
   @Deprecated('Use ToastStyle.snackBar instead')
-  snackBarStyle,
+  static const snackBarStyle = snackBar;
 
-  /// @Deprecated: Use [banner] instead.
-  /// Kept for backward compatibility only.
+  /// Former name of [banner].
   @Deprecated('Use ToastStyle.banner instead')
-  bannerStyle,
+  static const bannerStyle = banner;
 }
 
 /// Horizontal placement of the toast inside the available overlay width.

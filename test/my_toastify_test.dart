@@ -1,36 +1,8 @@
-import 'dart:ui';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:my_toastify/my_toastify.dart';
 
-Future<void> pumpHost(WidgetTester tester, ToastifyController controller) =>
-    tester.pumpWidget(
-      MaterialApp(
-        home: ToastifyHost(
-          controller: controller,
-          child: const Scaffold(body: Text('App content')),
-        ),
-      ),
-    );
-
-/// Pumps an empty page and returns a context that can show toasts.
-Future<BuildContext> pumpPage(WidgetTester tester) async {
-  await tester.pumpWidget(const MaterialApp(home: Scaffold()));
-  return tester.element(find.byType(Scaffold));
-}
-
-/// Builds pending toasts and lets their entrance animation finish.
-Future<void> pumpEntrance(WidgetTester tester) async {
-  await tester.pump();
-  await tester.pump(const Duration(milliseconds: 450));
-}
-
-int overlayChildCount(WidgetTester tester) {
-  var count = 0;
-  tester.renderObject(find.byType(Overlay)).visitChildren((_) => count++);
-  return count;
-}
+import 'helpers.dart';
 
 void main() {
   testWidgets('controller shows and dismisses a toast through its host', (
@@ -76,7 +48,7 @@ void main() {
 
     await pumpHost(tester, controller);
 
-    final firstId = controller.show(
+    final first = controller.show(
       message: 'First notification is visible.',
       isAutoDismissible: false,
     );
@@ -89,8 +61,8 @@ void main() {
     expect(find.text('First notification is visible.'), findsOneWidget);
     expect(find.text('Second notification waits in the queue.'), findsNothing);
 
-    expect(controller.dismissById(firstId), isTrue);
-    await pumpEntrance(tester);
+    expect(controller.dismissById(first), isTrue);
+    await pumpExit(tester);
 
     expect(
         find.text('Second notification waits in the queue.'), findsOneWidget);
@@ -215,7 +187,7 @@ void main() {
       deduplicationKey: 'background-sync',
       isAutoDismissible: false,
     );
-    await pumpEntrance(tester);
+    await pumpExit(tester);
 
     expect(find.text('One background task is running.'), findsNothing);
     expect(find.text('Three background tasks are running.'), findsOneWidget);
@@ -322,11 +294,7 @@ void main() {
     );
     await pumpEntrance(tester);
 
-    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
-    addTearDown(mouse.removePointer);
-    await mouse.addPointer(location: Offset.zero);
-    await mouse.moveTo(tester.getCenter(find.text('Upload is still running.')));
-    await tester.pump();
+    final mouse = await hoverOver(tester, 'Upload is still running.');
     await mouse.moveTo(Offset.zero);
     await tester.pump();
     await tester.pump(const Duration(seconds: 5));
@@ -390,7 +358,7 @@ void main() {
       message: 'Second notification takes the slot.',
       isAutoDismissible: false,
     );
-    await pumpEntrance(tester);
+    await pumpExit(tester);
 
     expect(find.text('Second notification takes the slot.'), findsOneWidget);
     controller.dismissAll();

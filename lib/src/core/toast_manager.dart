@@ -7,96 +7,126 @@ class _ToastManager {
 
   static int _nextId = 0;
 
-  final List<_ToastQueueEntry> _entries = [];
+  /// Toasts in an overlay, oldest first, including those animating out.
+  final List<_ToastEntry> _entries = [];
+
+  Iterable<_ToastEntry> get _active =>
+      _entries.where((toast) => toast.isActive);
 
   /// The counter keeps ids unique when several toasts share a timestamp.
   static String generateId() =>
       'toastify-${DateTime.now().microsecondsSinceEpoch}-${_nextId++}';
 
-  /// Inserts a toast into the overlay above [context].
+  /// Inserts [toast] into the overlay above [context].
   ///
-  /// [onRemoved] runs however the toast is removed, while
-  /// [ToastDetails.onDismiss] is skipped for programmatic dismissals.
+  /// [onRemoved] runs once the toast has left the overlay.
   void show(
     BuildContext context,
-    ToastDetails details, {
+    _ToastEntry toast, {
     VoidCallback? onRemoved,
   }) {
     final overlay = Overlay.of(context);
 
-    final key = details.deduplicationKey;
-    if (key != null) {
-      final duplicate = _find((toast) => toast.details.deduplicationKey == key);
-      if (duplicate != null) _remove(duplicate, notify: true);
-    }
+    final duplicate =
+        _active.withDeduplicationKey(toast.details.deduplicationKey);
+    if (duplicate != null) dismiss(duplicate, ToastDismissReason.replaced);
 
-    late final _ToastQueueEntry toast;
-    toast = _ToastQueueEntry(
-      details: details,
-      onTimeout: () => _remove(toast, notify: true),
-      onRemoved: onRemoved,
-    );
-    toast.overlayEntry = OverlayEntry(
+    final overlayEntry = OverlayEntry(
       builder: (_) => _ToastStackHost(
-        details: details,
+        details: toast.details,
+        handle: toast.handle,
         stackIndex: _stackIndexOf(toast),
-        onDismiss: () => _remove(toast, notify: true),
-        onPauseTimer: toast.pauseTimer,
-        onResumeTimer: toast.startTimer,
+        isLeaving: !toast.isActive,
+        onDismiss: (reason) => dismiss(toast, reason),
+        onExited: () => _remove(toast),
       ),
     )..addListener(() => _forgetIfUnmounted(toast));
 
+    toast
+      ..overlayEntry = overlayEntry
+      ..onRemoved = onRemoved;
     _entries.add(toast);
-    overlay.insert(toast.overlayEntry);
-    toast.startTimer();
+    overlay.insert(overlayEntry);
   }
 
-  bool dismissById(String id) =>
-      _dismiss(_find((toast) => toast.details.id == id));
+  /// Applies [details] to a toast, whether it is visible or still queued.
+  void update(_ToastEntry toast, ToastDetails details) {
+    toast.details = details;
+    _rebuild(toast);
+  }
 
-  bool dismissFirst() => _dismiss(_entries.firstOrNull);
+  /// Starts removing [toast], animating it out if it can be seen.
+  ///
+  /// Returns `false` if the toast was already gone.
+  bool dismiss(_ToastEntry toast, ToastDismissReason reason) {
+    if (!toast.isActive) return false;
 
-  bool dismissLast() => _dismiss(_entries.lastOrNull);
+    toast
+      ..isActive = false
+      ..dismissReason = reason;
 
-  void dismissAll() => List.of(_entries).forEach(_remove);
+    final overlayEntry = toast.overlayEntry;
+    // A queued toast has nothing to remove; its controller will skip it.
+    if (overlayEntry == null) return true;
 
-  bool _dismiss(_ToastQueueEntry? toast) {
-    if (toast == null) return false;
-
-    _remove(toast);
+    final isOnScreen =
+        overlayEntry.mounted && _stackIndexOf(toast) < _maxStackedToasts;
+    isOnScreen ? _rebuild(toast) : _whenUnlocked(() => _remove(toast));
     return true;
   }
 
-  void _remove(_ToastQueueEntry toast, {bool notify = false}) {
+  ToastHandle? handleOf(String id) => _active.withId(id)?.handle;
+
+  bool dismissById(String id) => _dismiss(_active.withId(id));
+
+  bool dismissFirst() => _dismiss(_active.firstOrNull);
+
+  bool dismissLast() => _dismiss(_active.lastOrNull);
+
+  void dismissAll() => _active.toList().forEach(_dismiss);
+
+  bool _dismiss(_ToastEntry? toast) =>
+      toast != null && dismiss(toast, ToastDismissReason.programmatic);
+
+  void _remove(_ToastEntry toast) {
     if (!_entries.remove(toast)) return;
 
-    toast.cancelTimer();
-    toast.overlayEntry
+    toast.overlayEntry!
       ..remove()
       ..dispose();
     toast.onRemoved?.call();
-    if (notify) toast.details.onDismiss?.call();
+    toast.notifyDismissed();
 
     // The rest of the stack moves up to fill the gap.
-    for (final remaining in _entries) {
-      remaining.overlayEntry.markNeedsBuild();
-    }
+    _entries.forEach(_rebuild);
   }
 
   /// Drops a toast whose overlay was torn down before it could be dismissed.
-  void _forgetIfUnmounted(_ToastQueueEntry toast) {
-    if (toast.overlayEntry.mounted) return;
+  void _forgetIfUnmounted(_ToastEntry toast) {
+    if (toast.overlayEntry!.mounted) return;
 
-    toast.cancelTimer();
+    toast.isActive = false;
     _entries.remove(toast);
   }
 
-  _ToastQueueEntry? _find(bool Function(_ToastQueueEntry toast) test) =>
-      _entries.where(test).firstOrNull;
+  void _rebuild(_ToastEntry toast) => _whenUnlocked(() {
+        if (_entries.contains(toast)) toast.overlayEntry!.markNeedsBuild();
+      });
+
+  /// Toasts are often dismissed from `dispose`, where the tree is locked, so
+  /// [changeOverlay] waits for the current frame to finish.
+  void _whenUnlocked(VoidCallback changeOverlay) {
+    final scheduler = SchedulerBinding.instance;
+    if (scheduler.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+      scheduler.addPostFrameCallback((_) => changeOverlay());
+    } else {
+      changeOverlay();
+    }
+  }
 
   /// Depth of [toast] among toasts sharing its style and position, where the
   /// newest is `0`. Returns `-1` once the toast has been removed.
-  int _stackIndexOf(_ToastQueueEntry toast) => _entries.reversed
+  int _stackIndexOf(_ToastEntry toast) => _entries.reversed
       .where(
         (other) =>
             other.details.style == toast.details.style &&

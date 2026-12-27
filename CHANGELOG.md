@@ -1,3 +1,24 @@
+## 2.1.0
+### Added
+- Added `Toastify.handleOf` and `ToastifyController.handleOf`, which return a `ToastHandle` to update a visible or queued toast in place, dismiss it, or check whether it is still active.
+- Added `ToastType.loading` for toasts with a spinner and an optional `progress` value. A `switch` that lists every `ToastType` needs a case for it.
+- Added `Toastify.promise` and `ToastifyController.promise` to show the outcome of a `Future`.
+- Added `onDismissWithReason`, which reports every dismissal together with its `ToastDismissReason`.
+- Added app-wide styling by using `ToastifyThemeData` as a `ThemeData` extension, with `copyWith`, `merge`, and `lerp`.
+- Added `builder` to draw a custom toast body.
+
+### Changed
+- Timeouts and programmatic dismissals now play the exit animation, so `onDismiss` and queued toasts follow once it ends. Widget tests may need `pumpAndSettle()` before they expect a toast to be gone.
+- Messages can be shorter than 5 characters. Empty messages are still rejected.
+- Requires Flutter 3.27, which the package already needed to compile.
+
+### Fixed
+- `maxWidth` now also limits toasts that set `widthFactor`.
+- The deprecated `ToastStyle.bannerStyle` looks like a banner again instead of a snackbar.
+- Icons and actions are spaced correctly in right-to-left layouts.
+- Toasts no longer stay on screen for good when newer toasts hide them while they are hovered, or when the system cancels a long press.
+- Releasing a mouse press no longer restarts the countdown while the pointer is still over the toast.
+
 ## 2.0.1
 ### Changed
 - Simplified toast, queue, and layout internals. The public API and toast appearance are unchanged.
